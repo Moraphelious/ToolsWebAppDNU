@@ -106,10 +106,22 @@ export const TOOLS = [
     desc: 'Theo dõi số lượt click, thời gian tạo, kiểm tra chuyển hướng trực tiếp và quản lý kho shortlink của bạn.'
   },
 
-  // ================= VIDEO TOOLS (123apps Video Suite) =================
+  // ================= VIDEO TOOLS (123apps Video Suite + vMix Live) =================
+  {
+    id: 'vmix-live-studio',
+    name: 'Bàn Trộn Hình Live (vMix Web)',
+    nameEn: 'vMix Live Production Switcher',
+    category: 'video',
+    engine: 'vmix',
+    mode: 'live',
+    icon: 'Radio',
+    featured: true,
+    badge: 'LIVE',
+    desc: 'Bàn trộn phát sóng trực tiếp giống vMix: Màn hình Preview/Program, thanh T-Bar, Cut/Fade/Wipe, 4 lớp Overlay (Lower-Third, PiP, Ticker), Chroma Key, Audio Mixer & Ghi hình WebM.'
+  },
   {
     id: 'video-editor',
-    name: 'Trình Chỉnh Sửa Video',
+    name: 'Trình Chỉnh Sửa Video (Premiere NLE)',
     nameEn: 'Video Editor Studio',
     category: 'video',
     engine: 'video',

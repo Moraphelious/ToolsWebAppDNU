@@ -1,12 +1,13 @@
 import { useState, useEffect, useMemo } from 'react';
 import {
   Search, Sun, Moon, ArrowLeft, Link2, Copy, Check, ExternalLink,
-  ShieldCheck, Zap, Layers, Sparkles, CheckCircle2
+  ShieldCheck, Zap, Layers, Sparkles, CheckCircle2, Radio
 } from 'lucide-react';
 import { CATEGORIES, TOOLS } from './data/toolsData';
 import { DynamicIcon } from './components/DynamicIcon';
 import { ShortlinkStudio, loadShortlinks, saveShortlinks } from './components/tools/ShortlinkStudio';
 import { VideoStudio } from './components/tools/VideoStudio';
+import { VMixStudio } from './components/tools/VMixStudio';
 import { AudioStudio } from './components/tools/AudioStudio';
 import { RecorderStudio, TextToSpeechStudio } from './components/tools/RecorderStudio';
 import { PdfStudio } from './components/tools/PdfStudio';
@@ -148,6 +149,8 @@ export default function App() {
     switch (tool.engine) {
       case 'shortlink':
         return <ShortlinkStudio tool={tool} onNotify={showToast} />;
+      case 'vmix':
+        return <VMixStudio tool={tool} onNotify={showToast} />;
       case 'video':
         return <VideoStudio tool={tool} onNotify={showToast} />;
       case 'audio':
@@ -187,7 +190,7 @@ export default function App() {
             <div className="brand-mark">123</div>
             <div className="brand-text-col">
               <span className="brand-title">DNU 123Tools</span>
-              <span className="brand-subtitle">Edit • Convert • Create • Shortlink</span>
+              <span className="brand-subtitle">Edit • Convert • Create • Shortlink • vMix</span>
             </div>
           </div>
 
@@ -212,6 +215,19 @@ export default function App() {
           </nav>
 
           <div className="navbar-actions">
+            <button
+              id="btn-open-vmix-quick"
+              type="button"
+              className="btn-secondary btn-sm"
+              onClick={() => {
+                const vmTool = TOOLS.find((t) => t.id === 'vmix-live-studio');
+                if (vmTool) openTool(vmTool);
+              }}
+            >
+              <Radio size={15} style={{ color: '#ef4444' }} />
+              <span>vMix Live</span>
+            </button>
+
             <button
               id="btn-open-shortlink-quick"
               type="button"
