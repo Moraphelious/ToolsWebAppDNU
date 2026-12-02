@@ -109,15 +109,15 @@ export const TOOLS = [
   // ================= VIDEO TOOLS (123apps Video Suite + vMix Live) =================
   {
     id: 'vmix-live-studio',
-    name: 'Bàn Trộn Hình Live (vMix Web)',
-    nameEn: 'vMix Live Production Switcher',
+    name: 'vMix 26 Web Switcher',
+    nameEn: 'vMix 26 Live Switcher',
     category: 'video',
     engine: 'vmix',
     mode: 'live',
     icon: 'Radio',
     featured: true,
-    badge: 'LIVE',
-    desc: 'Bàn trộn phát sóng trực tiếp giống vMix: Màn hình Preview/Program, thanh T-Bar, Cut/Fade/Wipe, 4 lớp Overlay (Lower-Third, PiP, Ticker), Chroma Key, Audio Mixer & Ghi hình WebM.'
+    badge: 'vMix 26',
+    desc: 'Bàn trộn hình chuẩn vMix 26: 2 Input trống màn hình đen mặc định, kéo thả ảnh/video tự điền slot & thêm mới, chuyển cảnh Cut/Fade/Wipe/T-Bar, 4 kênh Overlay và nút Fullscreen mở tab riêng toàn màn hình.'
   },
   {
     id: 'video-editor',

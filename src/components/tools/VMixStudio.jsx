@@ -1,640 +1,728 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import {
-  Radio, Video, Camera, MonitorPlay, Film, Layers, Volume2, VolumeX,
-  Circle, Square, Maximize2, Plus, Upload, Sparkles, Type, Sliders,
-  Download, Tv, Play, Pause, CheckCircle2, Eye
+  Plus, Upload, Camera, MonitorPlay, Film, Image as ImageIcon,
+  Volume2, VolumeX, Play, Pause, RotateCcw, Repeat, X,
+  Maximize2, Circle, Square, Radio, Layers, Trash2, FolderPlus
 } from 'lucide-react';
 
-function formatElapsed(sec) {
+function formatClock(sec) {
   const h = String(Math.floor(sec / 3600)).padStart(2, '0');
   const m = String(Math.floor((sec % 3600) / 60)).padStart(2, '0');
   const s = String(sec % 60).padStart(2, '0');
   return `${h}:${m}:${s}`;
 }
 
-const INITIAL_INPUTS = [
-  {
-    id: 'inp-1',
-    num: 1,
-    name: 'CAM 1 — Studio Main',
-    type: 'virtual-cam',
-    theme: 'studio-blue',
-    desc: 'Camera chính trường quay ảo (Live Motion)'
-  },
-  {
-    id: 'inp-2',
-    num: 2,
-    name: 'CAM 2 — Webcam Live',
-    type: 'webcam',
-    theme: 'webcam',
-    desc: 'Kết nối trực tiếp Camera máy tính'
-  },
-  {
-    id: 'inp-3',
-    num: 3,
-    name: 'SCREEN — Slide / Màn Hình',
-    type: 'screen',
-    theme: 'screen',
-    desc: 'Chia sẻ màn hình trình chiếu / PowerPoint'
-  },
-  {
-    id: 'inp-4',
-    num: 4,
-    name: 'MEDIA — Video B-Roll',
-    type: 'media',
-    theme: 'emerald',
-    desc: 'Phát file video MP4/WebM hoặc B-Roll mẫu'
-  },
-  {
-    id: 'inp-5',
-    num: 5,
-    name: 'MULTIVIEW — Chia Đôi 2-Up',
-    type: 'multiview',
-    theme: 'amber',
-    desc: 'Khung hình đôi dẫn chương trình + khách mời'
-  },
-  {
-    id: 'inp-6',
-    num: 6,
-    name: 'CHROMA — Phông Xanh',
-    type: 'chroma',
-    theme: 'chroma',
-    desc: 'Trường quay ảo xóa phông xanh (Keying)'
-  }
-];
+function createBlankInput(num) {
+  return {
+    id: `vmix-slot-${num}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    num,
+    name: `Blank ${num}`,
+    kind: 'blank', // 'blank' | 'video' | 'image' | 'webcam' | 'screen'
+    isBlank: true,
+    mediaUrl: null,
+    imgEl: null,
+    videoEl: null,
+    stream: null,
+    playing: true,
+    loop: true,
+    muted: false,
+    volume: 100
+  };
+}
 
 export function VMixStudio({ onNotify }) {
   const previewCanvasRef = useRef(null);
   const programCanvasRef = useRef(null);
-  const webcamVideoRef = useRef(null);
-  const screenVideoRef = useRef(null);
-  const mediaVideoRef = useRef(null);
-  const customImgRef = useRef(null);
-
+  const thumbCanvasMapRef = useRef({});
+  const fullscreenWinRef = useRef(null);
   const recorderRef = useRef(null);
   const recChunksRef = useRef([]);
   const rafRef = useRef(null);
-  const transitionAnimRef = useRef(null);
+  const transAnimRef = useRef(null);
+  const fileInputRef = useRef(null);
 
-  // Switcher State
-  const [inputs, setInputs] = useState(INITIAL_INPUTS);
-  const [programId, setProgramId] = useState('inp-1');
-  const [previewId, setPreviewId] = useState('inp-4');
+  // EXACTLY 2 DEFAULT BLANK (PURE BLACK) INPUTS — vMix 26 clean startup
+  const [inputs, setInputs] = useState(() => [
+    createBlankInput(1),
+    createBlankInput(2)
+  ]);
 
-  // Transition Engine State (T-Bar 0..1, Type, Duration, FTB)
+  const [programId, setProgramId] = useState(null);
+  const [previewId, setPreviewId] = useState(null);
+
+  // Initialize Program = Input 1, Preview = Input 2 once on mount
+  useEffect(() => {
+    setProgramId((prev) => prev || inputs[0]?.id);
+    setPreviewId((prev) => prev || inputs[1]?.id);
+  }, []);
+
+  // Transition & T-Bar state
   const [tBar, setTBar] = useState(0); // 0 = Program, 1 = Preview
-  const [transitionType, setTransitionType] = useState('fade'); // 'fade' | 'wipe' | 'slide' | 'zoom'
-  const [transitionMs, setTransitionMs] = useState(500);
+  const [transType, setTransType] = useState('fade'); // 'fade' | 'wipe' | 'slide' | 'zoom'
+  const [transDuration, setTransDuration] = useState(500);
   const [ftbActive, setFtbActive] = useState(false);
 
-  // 4 Broadcast Overlay Channels (Classic vMix 1-2-3-4)
-  const [overlays, setOverlays] = useState({
-    1: true,  // Lower-Third Title Bar
-    2: true,  // Station Logo + LIVE Bug
-    3: false, // Picture-in-Picture (PiP)
-    4: true   // Breaking News Scrolling Ticker
-  });
-  const [pipInputId, setPipInputId] = useState('inp-4');
-
-  // GT Title Designer (Live Graphics Text)
-  const [gtTitle, setGtTitle] = useState({
-    headline: 'DNU LIVE STUDIO • CHƯƠNG TRÌNH TRỰC TIẾP',
-    subline: 'Hệ thống bàn trộn hình vMix Web — Chuyển cảnh, PiP & Chạy chữ thời gian thực',
-    stationBug: 'DNU TV',
-    ticker: '🔴 TIN NÓNG: Đang phát sóng trực tiếp từ DNU 123Tools vMix Web Switcher • Hỗ trợ 4 lớp Overlay, T-Bar chuyển cảnh mượt, Picture-in-Picture và ghi hình Full HD WebM trực tiếp trên trình duyệt!   •   '
+  // vMix 26 4 Overlay Channels (stores inputId assigned to Overlay 1, 2, 3, 4; all OFF/null by default -> pure black!)
+  const [overlayChannels, setOverlayChannels] = useState({
+    1: null,
+    2: null,
+    3: null,
+    4: null
   });
 
-  // Live Media Connection States
-  const [webcamActive, setWebcamActive] = useState(false);
-  const [screenActive, setScreenActive] = useState(false);
-  const [mediaVideoUrl, setMediaVideoUrl] = useState('');
-  const [customBgUrl, setCustomBgUrl] = useState('');
-  const [chromaEnabled, setChromaEnabled] = useState(true);
-
-  // Broadcast Output: Stream & Record
-  const [isStreaming, setIsStreaming] = useState(false);
+  // Output states
+  const [isFullscreenOpen, setIsFullscreenOpen] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
+  const [isStreaming, setIsStreaming] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [recordedUrl, setRecordedUrl] = useState('');
 
-  // Audio Mixer Channels (vMix Mixer)
-  const [mixer, setMixer] = useState([
-    { id: 'master', name: 'Master', vol: 88, muted: false, level: 65 },
-    { id: 'cam1', name: 'Mic / Cam', vol: 80, muted: false, level: 52 },
-    { id: 'media', name: 'Media Deck', vol: 72, muted: false, level: 48 },
-    { id: 'bgm', name: 'Studio BGM', vol: 45, muted: false, level: 30 }
-  ]);
+  // Drag-and-drop highlight states
+  const [isDraggingGlobal, setIsDraggingGlobal] = useState(false);
+  const [dragOverSlotId, setDragOverSlotId] = useState(null);
 
-  // Right Dock Tab: 'mixer' | 'titles' | 'inputs'
-  const [dockTab, setDockTab] = useState('titles');
+  // Add Input Modal/Menu toggle
+  const [showAddMenu, setShowAddMenu] = useState(false);
+  const [targetSlotForUpload, setTargetSlotForUpload] = useState(null);
 
-  // Elapsed timer for Stream / Record
+  // Master Audio Mixer state
+  const [masterVol, setMasterVol] = useState(100);
+  const [masterMuted, setMasterMuted] = useState(false);
+  const [masterMeter, setMasterMeter] = useState({ l: 0, r: 0 });
+
+  // Clean up streams and fullscreen popup on unmount
   useEffect(() => {
-    let timer;
-    if (isStreaming || isRecording) {
-      timer = setInterval(() => setElapsedSec((s) => s + 1), 1000);
+    return () => {
+      cancelAnimationFrame(rafRef.current);
+      cancelAnimationFrame(transAnimRef.current);
+      if (fullscreenWinRef.current && !fullscreenWinRef.current.closed) {
+        fullscreenWinRef.current.close();
+      }
+    };
+  }, []);
+
+  // Poll fullscreen popup closed state
+  useEffect(() => {
+    if (!isFullscreenOpen) return;
+    const iv = setInterval(() => {
+      if (!fullscreenWinRef.current || fullscreenWinRef.current.closed) {
+        setIsFullscreenOpen(false);
+      }
+    }, 500);
+    return () => clearInterval(iv);
+  }, [isFullscreenOpen]);
+
+  // Stream / Record timer
+  useEffect(() => {
+    let iv;
+    if (isRecording || isStreaming) {
+      iv = setInterval(() => setElapsedSec((s) => s + 1), 1000);
     } else {
       setElapsedSec(0);
     }
-    return () => clearInterval(timer);
-  }, [isStreaming, isRecording]);
-
-  // Animate realistic VU levels in Audio Mixer
-  useEffect(() => {
-    const iv = setInterval(() => {
-      setMixer((prev) =>
-        prev.map((ch) => ({
-          ...ch,
-          level: ch.muted || ftbActive
-            ? 2
-            : Math.min(98, Math.max(8, Math.round((ch.vol / 100) * (48 + Math.random() * 44))))
-        }))
-      );
-    }, 120);
     return () => clearInterval(iv);
-  }, [ftbActive]);
+  }, [isRecording, isStreaming]);
 
-  // Helper: Draw a single Input source onto any canvas context (w x h)
-  const drawSource = useCallback(
-    (ctx, inputId, w, h, nowMs) => {
-      const t = nowMs * 0.001;
-      const inp = inputs.find((i) => i.id === inputId) || inputs[0];
+  // Render a single Input onto any Canvas 2D Context (PURE BLACK when Blank!)
+  const renderInputToCtx = useCallback((ctx, inputObj, w, h) => {
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, w, h);
 
-      // 1. Live Webcam if connected
-      if (inp.type === 'webcam' && webcamActive && webcamVideoRef.current && webcamVideoRef.current.readyState >= 2) {
-        ctx.drawImage(webcamVideoRef.current, 0, 0, w, h);
-        return;
-      }
+    if (!inputObj || inputObj.isBlank || inputObj.kind === 'blank') {
+      return;
+    }
 
-      // 2. Live Screen Share if connected
-      if (inp.type === 'screen' && screenActive && screenVideoRef.current && screenVideoRef.current.readyState >= 2) {
-        ctx.drawImage(screenVideoRef.current, 0, 0, w, h);
-        return;
-      }
+    if (inputObj.kind === 'image' && inputObj.imgEl && inputObj.imgEl.complete) {
+      // Aspect-ratio preserving fit (letterbox/pillarbox on black like vMix 26)
+      const iw = inputObj.imgEl.naturalWidth || w;
+      const ih = inputObj.imgEl.naturalHeight || h;
+      const scale = Math.min(w / iw, h / ih);
+      const dw = iw * scale;
+      const dh = ih * scale;
+      ctx.drawImage(inputObj.imgEl, (w - dw) / 2, (h - dh) / 2, dw, dh);
+      return;
+    }
 
-      // 3. Uploaded Media Video
-      if (inp.type === 'media' && mediaVideoUrl && mediaVideoRef.current && mediaVideoRef.current.readyState >= 2) {
-        ctx.drawImage(mediaVideoRef.current, 0, 0, w, h);
-        return;
-      }
+    if (
+      (inputObj.kind === 'video' || inputObj.kind === 'webcam' || inputObj.kind === 'screen') &&
+      inputObj.videoEl &&
+      inputObj.videoEl.readyState >= 2
+    ) {
+      const vw = inputObj.videoEl.videoWidth || w;
+      const vh = inputObj.videoEl.videoHeight || h;
+      const scale = Math.min(w / vw, h / vh);
+      const dw = vw * scale;
+      const dh = vh * scale;
+      ctx.drawImage(inputObj.videoEl, (w - dw) / 2, (h - dh) / 2, dw, dh);
+    }
+  }, []);
 
-      // 4. Custom Uploaded Image Input
-      if (inp.type === 'image' && inp.imgElement) {
-        ctx.drawImage(inp.imgElement, 0, 0, w, h);
-        return;
-      }
-
-      // Procedural High-Craft Broadcast Sources (so user can test switching immediately!)
-      if (inp.type === 'virtual-cam') {
-        const g = ctx.createLinearGradient(0, 0, w, h);
-        g.addColorStop(0, '#0a1428');
-        g.addColorStop(0.55, '#132a54');
-        g.addColorStop(1, '#0284c7');
-        ctx.fillStyle = g;
-        ctx.fillRect(0, 0, w, h);
-
-        // Studio newsroom geometric desk & animated light sweep
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.28)';
-        ctx.lineWidth = 2;
-        for (let i = 0; i < 6; i++) {
-          const y = h * 0.25 + i * 28;
-          ctx.beginPath();
-          ctx.moveTo(0, y + Math.sin(t * 1.4 + i) * 8);
-          ctx.lineTo(w, y - Math.cos(t * 1.1 + i) * 8);
-          ctx.stroke();
-        }
-
-        // Virtual Presenter Silhouette / Broadcast Globe
-        const cx = w * 0.5;
-        const cy = h * 0.44;
-        const rad = Math.min(w, h) * 0.22;
-        ctx.strokeStyle = 'rgba(125, 211, 252, 0.5)';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(cx, cy, rad, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.ellipse(cx, cy, rad * Math.abs(Math.cos(t * 0.7)), rad, 0, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.ellipse(cx, cy, rad, rad * 0.35, 0, 0, Math.PI * 2);
-        ctx.stroke();
-
-        ctx.fillStyle = '#e0f2fe';
-        ctx.font = `700 ${Math.round(w * 0.036)}px "Be Vietnam Pro", sans-serif`;
-        ctx.textAlign = 'center';
-        ctx.fillText('CAM 1 • STUDIO MAIN FEED', cx, h * 0.74);
-      } else if (inp.type === 'webcam') {
-        // Standby Slate inviting Webcam connection
-        ctx.fillStyle = '#111827';
-        ctx.fillRect(0, 0, w, h);
-        // SMPTE Broadcast Color Bars at top
-        const bars = ['#e2e8f0', '#facc15', '#22d3ee', '#4ade80', '#e879f9', '#f43f5e', '#3b82f6'];
-        bars.forEach((col, i) => {
-          ctx.fillStyle = col;
-          ctx.fillRect((w / bars.length) * i, 0, w / bars.length + 1, h * 0.12);
-        });
-        ctx.fillStyle = '#94a3b8';
-        ctx.font = `700 ${Math.round(w * 0.034)}px "JetBrains Mono", monospace`;
-        ctx.textAlign = 'center';
-        ctx.fillText('CAM 2 • WEBCAM STANDBY', w / 2, h * 0.48);
-        ctx.font = `500 ${Math.round(w * 0.022)}px "Be Vietnam Pro", sans-serif`;
-        ctx.fillStyle = '#38bdf8';
-        ctx.fillText('Nhấn "Bật Webcam" ở thanh công cụ để cấp nguồn Camera thật', w / 2, h * 0.58);
-      } else if (inp.type === 'screen') {
-        // Presentation / Keynote Demo Slide
-        const g = ctx.createLinearGradient(0, 0, w, h);
-        g.addColorStop(0, '#0f172a');
-        g.addColorStop(1, '#1e293b');
-        ctx.fillStyle = g;
-        ctx.fillRect(0, 0, w, h);
-
-        // Mock Live Presentation Slide with Bar Chart
-        ctx.fillStyle = 'rgba(255,255,255,0.06)';
-        ctx.fillRect(w * 0.08, h * 0.14, w * 0.84, h * 0.7);
-        ctx.fillStyle = '#38bdf8';
-        ctx.font = `700 ${Math.round(w * 0.032)}px "Be Vietnam Pro", sans-serif`;
-        ctx.textAlign = 'left';
-        ctx.fillText('SLIDE TRÌNH CHIẾU — BÁO CÁO SỐ LIỆU Q4', w * 0.12, h * 0.26);
-
-        // Animated Live Chart Bars
-        const vals = [0.55, 0.78, 0.64, 0.92, 0.84];
-        vals.forEach((v, i) => {
-          const animV = v * (0.85 + 0.15 * Math.sin(t * 2 + i));
-          const bh = animV * h * 0.42;
-          const bx = w * 0.14 + i * (w * 0.145);
-          ctx.fillStyle = i === 3 ? '#38bdf8' : '#0ea5e9';
-          ctx.fillRect(bx, h * 0.76 - bh, w * 0.09, bh);
-        });
-      } else if (inp.type === 'media') {
-        // Animated Emerald Cinema B-Roll
-        const g = ctx.createLinearGradient(0, 0, w, h);
-        g.addColorStop(0, '#064e3b');
-        g.addColorStop(0.5, '#0f766e');
-        g.addColorStop(1, '#0c4a6e');
-        ctx.fillStyle = g;
-        ctx.fillRect(0, 0, w, h);
-
-        ctx.strokeStyle = 'rgba(94, 234, 212, 0.45)';
-        ctx.lineWidth = 3;
-        for (let i = 0; i < 4; i++) {
-          ctx.beginPath();
-          for (let x = 0; x <= w; x += 12) {
-            const y = h * 0.5 + Math.sin(x * 0.018 + t * 2.4 + i) * (26 + i * 12);
-            if (x === 0) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
-          }
-          ctx.stroke();
-        }
-        ctx.fillStyle = '#ccfbf1';
-        ctx.font = `700 ${Math.round(w * 0.035)}px "Be Vietnam Pro", sans-serif`;
-        ctx.textAlign = 'center';
-        ctx.fillText('MEDIA DECK • B-ROLL FOOTAGE', w / 2, h * 0.24);
-      } else if (inp.type === 'multiview') {
-        // 2-Up Broadcast Split Screen (Host + Guest)
-        ctx.fillStyle = '#090d16';
-        ctx.fillRect(0, 0, w, h);
-        const pad = w * 0.035;
-        const boxW = (w - pad * 3) / 2;
-        const boxH = h * 0.62;
-        const boxY = h * 0.16;
-
-        // Left Box (Host)
-        ctx.fillStyle = '#1e3a8a';
-        ctx.fillRect(pad, boxY, boxW, boxH);
-        ctx.strokeStyle = '#38bdf8';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(pad, boxY, boxW, boxH);
-        ctx.fillStyle = '#e0f2fe';
-        ctx.font = `700 ${Math.round(w * 0.025)}px "Be Vietnam Pro", sans-serif`;
-        ctx.textAlign = 'center';
-        ctx.fillText('HOST • STUDIO A', pad + boxW / 2, boxY + boxH * 0.52);
-
-        // Right Box (Guest)
-        ctx.fillStyle = '#115e59';
-        ctx.fillRect(pad * 2 + boxW, boxY, boxW, boxH);
-        ctx.strokeStyle = '#2dd4bf';
-        ctx.strokeRect(pad * 2 + boxW, boxY, boxW, boxH);
-        ctx.fillStyle = '#ccfbf1';
-        ctx.fillText('GUEST • REMOTE CALL', pad * 2 + boxW * 1.5, boxY + boxH * 0.52);
-      } else if (inp.type === 'chroma') {
-        if (chromaEnabled) {
-          // Virtual Set Background Replaced (Keyed!)
-          const g = ctx.createLinearGradient(0, 0, w, h);
-          g.addColorStop(0, '#1e1b4b');
-          g.addColorStop(0.5, '#312e81');
-          g.addColorStop(1, '#0284c7');
-          ctx.fillStyle = g;
-          ctx.fillRect(0, 0, w, h);
-          ctx.fillStyle = 'rgba(255,255,255,0.12)';
-          ctx.fillRect(w * 0.12, h * 0.18, w * 0.76, h * 0.45);
-          ctx.fillStyle = '#38bdf8';
-          ctx.font = `700 ${Math.round(w * 0.032)}px "Be Vietnam Pro", sans-serif`;
-          ctx.textAlign = 'center';
-          ctx.fillText('VIRTUAL SET • CHROMA KEY ACTIVE', w / 2, h * 0.42);
-        } else {
-          // Raw Green Screen
-          ctx.fillStyle = '#16a34a';
-          ctx.fillRect(0, 0, w, h);
-          ctx.fillStyle = '#ffffff';
-          ctx.font = `700 ${Math.round(w * 0.032)}px "JetBrains Mono", monospace`;
-          ctx.textAlign = 'center';
-          ctx.fillText('RAW GREEN SCREEN (CHROMA KEY OFF)', w / 2, h * 0.5);
-        }
-      }
-    },
-    [inputs, webcamActive, screenActive, mediaVideoUrl, chromaEnabled]
-  );
-
-  // Main Real-Time Broadcast Render Loop for both PREVIEW & PROGRAM Monitors
+  // Main 30/60fps Compositor Loop: Renders Preview, Program (with Transitions + 4 Overlays + FTB), and Live Input Thumbnails
   useEffect(() => {
     const offA = document.createElement('canvas');
     const offB = document.createElement('canvas');
-    offA.width = 640;
-    offA.height = 360;
-    offB.width = 640;
-    offB.height = 360;
+    offA.width = 1280;
+    offA.height = 720;
+    offB.width = 1280;
+    offB.height = 720;
     const ctxA = offA.getContext('2d');
     const ctxB = offB.getContext('2d');
 
-    const render = (now) => {
-      // 1. Render PREVIEW Monitor (Green Tally)
-      const pvwCanvas = previewCanvasRef.current;
-      if (pvwCanvas) {
-        const pCtx = pvwCanvas.getContext('2d');
-        drawSource(pCtx, previewId, pvwCanvas.width, pvwCanvas.height, now);
+    let frameTick = 0;
+
+    const loop = () => {
+      frameTick++;
+      const pgmObj = inputs.find((i) => i.id === programId) || inputs[0];
+      const pvwObj = inputs.find((i) => i.id === previewId) || inputs[1] || inputs[0];
+
+      // 1. Render PREVIEW Monitor
+      const pvwC = previewCanvasRef.current;
+      if (pvwC) {
+        const pCtx = pvwC.getContext('2d');
+        renderInputToCtx(pCtx, pvwObj, pvwC.width, pvwC.height);
       }
 
-      // 2. Render PROGRAM Monitor (Red Tally) with Live Transition + 4 Overlays + FTB
-      const pgmCanvas = programCanvasRef.current;
-      if (pgmCanvas) {
-        const ctx = pgmCanvas.getContext('2d');
-        const w = pgmCanvas.width;
-        const h = pgmCanvas.height;
+      // 2. Render PROGRAM Output Monitor (1280x720 Full HD Canvas -> feeds Fullscreen Tab & Recorder!)
+      const pgmC = programCanvasRef.current;
+      if (pgmC) {
+        const ctx = pgmC.getContext('2d');
+        const w = pgmC.width;
+        const h = pgmC.height;
 
         ctx.save();
-        ctx.clearRect(0, 0, w, h);
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, 0, w, h);
 
         if (tBar <= 0.001) {
-          drawSource(ctx, programId, w, h, now);
+          renderInputToCtx(ctx, pgmObj, w, h);
         } else if (tBar >= 0.999) {
-          drawSource(ctx, previewId, w, h, now);
+          renderInputToCtx(ctx, pvwObj, w, h);
         } else {
-          // Composite Transition between Program (offA) and Preview (offB)
-          drawSource(ctxA, programId, 640, 360, now);
-          drawSource(ctxB, previewId, 640, 360, now);
+          renderInputToCtx(ctxA, pgmObj, 1280, 720);
+          renderInputToCtx(ctxB, pvwObj, 1280, 720);
 
-          if (transitionType === 'fade') {
+          if (transType === 'fade') {
             ctx.drawImage(offA, 0, 0, w, h);
             ctx.globalAlpha = tBar;
             ctx.drawImage(offB, 0, 0, w, h);
             ctx.globalAlpha = 1;
-          } else if (transitionType === 'wipe') {
+          } else if (transType === 'wipe') {
             ctx.drawImage(offA, 0, 0, w, h);
-            const wipeX = w * tBar;
             ctx.save();
             ctx.beginPath();
-            ctx.rect(0, 0, wipeX, h);
+            ctx.rect(0, 0, w * tBar, h);
             ctx.clip();
             ctx.drawImage(offB, 0, 0, w, h);
             ctx.restore();
-            // Wipe edge highlight
-            ctx.fillStyle = '#38bdf8';
-            ctx.fillRect(wipeX - 2, 0, 4, h);
-          } else if (transitionType === 'slide') {
-            const shift = w * tBar;
-            ctx.drawImage(offA, -shift, 0, w, h);
-            ctx.drawImage(offB, w - shift, 0, w, h);
-          } else if (transitionType === 'zoom') {
+          } else if (transType === 'slide') {
+            const dx = w * tBar;
+            ctx.drawImage(offA, -dx, 0, w, h);
+            ctx.drawImage(offB, w - dx, 0, w, h);
+          } else if (transType === 'zoom') {
             ctx.drawImage(offA, 0, 0, w, h);
             ctx.globalAlpha = tBar;
-            const zw = w * (0.4 + 0.6 * tBar);
-            const zh = h * (0.4 + 0.6 * tBar);
+            const zw = w * (0.35 + 0.65 * tBar);
+            const zh = h * (0.35 + 0.65 * tBar);
             ctx.drawImage(offB, (w - zw) / 2, (h - zh) / 2, zw, zh);
             ctx.globalAlpha = 1;
           }
         }
 
-        // OVERLAY 3: Picture-in-Picture (PiP) in Top-Right Corner
-        if (overlays[3]) {
-          const pipW = w * 0.28;
-          const pipH = h * 0.28;
-          const pipX = w - pipW - 16;
-          const pipY = 16;
-          drawSource(ctxB, pipInputId, 640, 360, now);
-          ctx.save();
-          ctx.shadowColor = 'rgba(0,0,0,0.65)';
-          ctx.shadowBlur = 12;
-          ctx.drawImage(offB, pipX, pipY, pipW, pipH);
-          ctx.strokeStyle = '#38bdf8';
-          ctx.lineWidth = 2.5;
-          ctx.strokeRect(pipX, pipY, pipW, pipH);
-          ctx.restore();
-        }
+        // Composite Overlay Channels 1, 2, 3, 4 on top of Program Output
+        // Overlay 1 & 2 = Fullscreen alpha overlay (great for PNG graphics/logos/lower thirds)
+        // Overlay 3 = Picture-in-Picture Top-Right
+        // Overlay 4 = Picture-in-Picture Bottom-Right
+        [1, 2, 3, 4].forEach((ch) => {
+          const ovlId = overlayChannels[ch];
+          if (!ovlId) return;
+          const ovlInput = inputs.find((i) => i.id === ovlId);
+          if (!ovlInput || ovlInput.isBlank) return;
 
-        // OVERLAY 2: Broadcast Station Bug + Live Indicator (Top-Left)
-        if (overlays[2]) {
-          ctx.save();
-          ctx.fillStyle = isStreaming ? '#dc2626' : '#0284c7';
-          ctx.fillRect(16, 16, 62, 26);
-          ctx.fillStyle = '#ffffff';
-          ctx.font = '700 12px "JetBrains Mono", monospace';
-          ctx.textAlign = 'center';
-          ctx.fillText(isStreaming ? '● LIVE' : 'STUDIO', 47, 33);
-
-          ctx.fillStyle = 'rgba(15, 23, 42, 0.84)';
-          ctx.fillRect(78, 16, 84, 26);
-          ctx.fillStyle = '#f8fafc';
-          ctx.font = '700 12px "Be Vietnam Pro", sans-serif';
-          ctx.fillText(gtTitle.stationBug || 'DNU TV', 120, 33);
-
-          // Real Clock
-          const clockStr = new Date().toTimeString().slice(0, 8);
-          ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
-          ctx.fillRect(162, 16, 72, 26);
-          ctx.fillStyle = '#38bdf8';
-          ctx.font = '600 11px "JetBrains Mono", monospace';
-          ctx.fillText(clockStr, 198, 33);
-          ctx.restore();
-        }
-
-        // OVERLAY 1: Broadcast Lower-Third News Title Bar
-        if (overlays[1]) {
-          const ltY = overlays[4] ? h - 88 : h - 64;
-          ctx.save();
-          ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
-          ctx.fillRect(20, ltY, w - 40, 52);
-          ctx.fillStyle = '#0284c7';
-          ctx.fillRect(20, ltY, 6, 52);
-
-          ctx.fillStyle = '#ffffff';
-          ctx.font = '700 15px "Be Vietnam Pro", sans-serif';
-          ctx.textAlign = 'left';
-          ctx.fillText(gtTitle.headline.slice(0, 62), 36, ltY + 22);
-
-          ctx.fillStyle = '#93c5fd';
-          ctx.font = '500 12px "Be Vietnam Pro", sans-serif';
-          ctx.fillText(gtTitle.subline.slice(0, 80), 36, ltY + 42);
-          ctx.restore();
-        }
-
-        // OVERLAY 4: Bottom Scrolling Breaking News Ticker Crawl
-        if (overlays[4]) {
-          ctx.save();
-          ctx.fillStyle = '#b91c1c';
-          ctx.fillRect(0, h - 28, w, 28);
-          ctx.fillStyle = '#ffffff';
-          ctx.font = '600 12px "Be Vietnam Pro", sans-serif';
-          ctx.textAlign = 'left';
-          const text = gtTitle.ticker || 'DNU LIVE BROADCAST';
-          const tw = Math.max(400, ctx.measureText(text).width);
-          const scrollX = w - ((now * 0.085) % (tw + w));
-          ctx.fillText(text, scrollX, h - 10);
-          ctx.restore();
-        }
+          if (ch === 1 || ch === 2) {
+            // Draw directly with transparency preserved for PNG images or video overlay
+            if (ovlInput.kind === 'image' && ovlInput.imgEl && ovlInput.imgEl.complete) {
+              const iw = ovlInput.imgEl.naturalWidth || w;
+              const ih = ovlInput.imgEl.naturalHeight || h;
+              const sc = Math.min(w / iw, h / ih);
+              ctx.drawImage(ovlInput.imgEl, (w - iw * sc) / 2, (h - ih * sc) / 2, iw * sc, ih * sc);
+            } else if (ovlInput.videoEl && ovlInput.videoEl.readyState >= 2) {
+              ctx.drawImage(ovlInput.videoEl, 0, 0, w, h);
+            }
+          } else {
+            // PiP box for Overlay 3 (Top-Right) & Overlay 4 (Bottom-Right)
+            const pipW = w * 0.3;
+            const pipH = h * 0.3;
+            const pipX = w - pipW - 24;
+            const pipY = ch === 3 ? 24 : h - pipH - 24;
+            renderInputToCtx(ctxB, ovlInput, 1280, 720);
+            ctx.save();
+            ctx.drawImage(offB, pipX, pipY, pipW, pipH);
+            ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(pipX, pipY, pipW, pipH);
+            ctx.restore();
+          }
+        });
 
         // FTB (Fade To Black)
         if (ftbActive) {
-          ctx.fillStyle = 'rgba(0, 0, 0, 0.96)';
+          ctx.fillStyle = '#000000';
           ctx.fillRect(0, 0, w, h);
-          ctx.fillStyle = '#ef4444';
-          ctx.font = '700 16px "JetBrains Mono", monospace';
-          ctx.textAlign = 'center';
-          ctx.fillText('FTB — FADE TO BLACK ACTIVE', w / 2, h / 2);
         }
 
         ctx.restore();
       }
 
-      rafRef.current = requestAnimationFrame(render);
-    };
-
-    rafRef.current = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(rafRef.current);
-  }, [drawSource, previewId, programId, tBar, transitionType, overlays, pipInputId, gtTitle, isStreaming, ftbActive]);
-
-  // Instant Hard CUT (Swap Preview <-> Program)
-  const handleCut = () => {
-    const oldPgm = programId;
-    setProgramId(previewId);
-    setPreviewId(oldPgm);
-    setTBar(0);
-    onNotify?.('CUT — Đã chuyển nguồn sang Program Live!');
-  };
-
-  // Smooth Auto Transition (Fade / Wipe / Slide / Zoom)
-  const triggerTransition = (type) => {
-    setTransitionType(type);
-    cancelAnimationFrame(transitionAnimRef.current);
-    const start = performance.now();
-    const duration = transitionMs;
-
-    const step = (now) => {
-      const progress = Math.min(1, (now - start) / duration);
-      setTBar(progress);
-      if (progress < 1) {
-        transitionAnimRef.current = requestAnimationFrame(step);
-      } else {
-        // Complete swap at 1.0
-        setProgramId((prevPgm) => {
-          setPreviewId(prevPgm);
-          return previewId;
+      // 3. Update miniature live thumbnails on Input cards (every 3rd frame for smooth performance)
+      if (frameTick % 3 === 0) {
+        inputs.forEach((inp) => {
+          const tc = thumbCanvasMapRef.current[inp.id];
+          if (tc) {
+            const tCtx = tc.getContext('2d');
+            renderInputToCtx(tCtx, inp, tc.width, tc.height);
+          }
         });
-        setTBar(0);
+
+        // Update Master Audio VU bar based on whether active Program video is playing & unmuted
+        const activeSound =
+          !ftbActive &&
+          !masterMuted &&
+          masterVol > 0 &&
+          pgmObj &&
+          pgmObj.kind === 'video' &&
+          pgmObj.playing &&
+          !pgmObj.muted &&
+          pgmObj.volume > 0;
+
+        if (activeSound) {
+          const mult = (masterVol / 100) * (pgmObj.volume / 100);
+          setMasterMeter({
+            l: Math.min(96, Math.round((40 + Math.random() * 48) * mult)),
+            r: Math.min(96, Math.round((38 + Math.random() * 48) * mult))
+          });
+        } else {
+          setMasterMeter({ l: 0, r: 0 });
+        }
       }
+
+      rafRef.current = requestAnimationFrame(loop);
     };
-    transitionAnimRef.current = requestAnimationFrame(step);
-  };
 
-  // Manual T-Bar drag release completion
-  const handleTBarChange = (val) => {
-    const num = Number(val);
-    if (num >= 0.99) {
-      const oldPgm = programId;
-      setProgramId(previewId);
-      setPreviewId(oldPgm);
-      setTBar(0);
-    } else {
-      setTBar(num);
-    }
-  };
+    rafRef.current = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(rafRef.current);
+  }, [inputs, programId, previewId, tBar, transType, overlayChannels, ftbActive, masterMuted, masterVol, renderInputToCtx]);
 
-  const toggleOverlay = (chNum, sourceIdForPip = null) => {
-    if (chNum === 3 && sourceIdForPip) {
-      setPipInputId(sourceIdForPip);
-    }
-    setOverlays((prev) => ({ ...prev, [chNum]: !prev[chNum] }));
-  };
+  // Sync HTMLVideoElement audio volumes with Mixer & Program active status
+  useEffect(() => {
+    inputs.forEach((inp) => {
+      if (inp.videoEl) {
+        const isLivePgm = inp.id === programId || Object.values(overlayChannels).includes(inp.id);
+        const shouldMute = !isLivePgm || ftbActive || masterMuted || inp.muted;
+        inp.videoEl.muted = shouldMute;
+        inp.videoEl.volume = Math.max(0, Math.min(1, (masterVol / 100) * (inp.volume / 100)));
+      }
+    });
+  }, [inputs, programId, overlayChannels, ftbActive, masterMuted, masterVol]);
 
-  // Connect Real Browser Webcam to Input 2
-  const handleConnectWebcam = async () => {
+  // SMART INPUT INSERTION LOGIC (Exact user spec!):
+  // 1. If specific targetSlotId provided -> replace that slot.
+  // 2. Otherwise -> find first Blank input among existing slots (Input 1 -> Input 2) and replace it!
+  // 3. If NO blank inputs remain -> append a brand-new Input (Input 3, 4, 5...)!
+  const attachMediaPayload = useCallback((payload, specificSlotId = null) => {
+    setInputs((prev) => {
+      const next = [...prev];
+      let targetIdx = -1;
+
+      if (specificSlotId) {
+        targetIdx = next.findIndex((i) => i.id === specificSlotId);
+      } else {
+        targetIdx = next.findIndex((i) => i.isBlank);
+      }
+
+      if (targetIdx !== -1) {
+        // Clean up old media in replaced slot
+        const old = next[targetIdx];
+        if (old.stream) old.stream.getTracks().forEach((t) => t.stop());
+        if (old.videoEl) {
+          old.videoEl.pause();
+          old.videoEl.src = '';
+        }
+        next[targetIdx] = {
+          ...old,
+          ...payload,
+          num: old.num,
+          isBlank: false
+        };
+        return next;
+      }
+
+      // All default blank inputs are filled -> create a new Input!
+      const nextNum = next.length + 1;
+      const created = {
+        id: `vmix-inp-${nextNum}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        num: nextNum,
+        playing: true,
+        loop: true,
+        muted: false,
+        volume: 100,
+        isBlank: false,
+        ...payload
+      };
+      return [...next, created];
+    });
+  }, []);
+
+  // Process uploaded or dragged files (Images & Videos)
+  const handleFilesAdded = useCallback(
+    (fileList, specificSlotId = null) => {
+      const files = Array.from(fileList || []);
+      if (files.length === 0) return;
+
+      files.forEach((file, fileIdx) => {
+        const slotTarget = fileIdx === 0 ? specificSlotId : null;
+        const url = URL.createObjectURL(file);
+
+        if (file.type.startsWith('image/')) {
+          const img = new window.Image();
+          img.onload = () => {
+            attachMediaPayload(
+              {
+                name: file.name,
+                kind: 'image',
+                mediaUrl: url,
+                imgEl: img,
+                videoEl: null,
+                stream: null
+              },
+              slotTarget
+            );
+            onNotify?.(`Đã nạp ảnh "${file.name}" vào Input!`);
+          };
+          img.src = url;
+        } else if (file.type.startsWith('video/')) {
+          const vid = document.createElement('video');
+          vid.src = url;
+          vid.loop = true;
+          vid.muted = true;
+          vid.playsInline = true;
+          vid.crossOrigin = 'anonymous';
+          vid.play().catch(() => {});
+
+          attachMediaPayload(
+            {
+              name: file.name,
+              kind: 'video',
+              mediaUrl: url,
+              imgEl: null,
+              videoEl: vid,
+              stream: null,
+              playing: true,
+              loop: true
+            },
+            slotTarget
+          );
+          onNotify?.(`Đã nạp video "${file.name}" vào Input!`);
+        } else {
+          onNotify?.(`Định dạng "${file.name}" chưa hỗ trợ. Vui lòng chọn file Video (MP4/WebM) hoặc Ảnh (PNG/JPG/WEBP).`);
+        }
+      });
+    },
+    [attachMediaPayload, onNotify]
+  );
+
+  // Add Live Webcam Input
+  const handleAddWebcam = async () => {
+    setShowAddMenu(false);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-      if (webcamVideoRef.current) {
-        webcamVideoRef.current.srcObject = stream;
-        webcamVideoRef.current.play();
-      }
-      setWebcamActive(true);
-      setPreviewId('inp-2');
-      onNotify?.('Đã kết nối Webcam thật vào Input 2 (Preview)!');
+      const vid = document.createElement('video');
+      vid.srcObject = stream;
+      vid.muted = true;
+      vid.playsInline = true;
+      await vid.play();
+      attachMediaPayload({
+        name: 'Camera (Webcam)',
+        kind: 'webcam',
+        videoEl: vid,
+        stream,
+        imgEl: null
+      });
+      onNotify?.('Đã thêm Camera Webcam vào Input!');
     } catch {
-      onNotify?.('Trình duyệt chưa cấp quyền Webcam hoặc không tìm thấy Camera.');
+      onNotify?.('Không thể truy cập Webcam (chưa cấp quyền hoặc không có Camera).');
     }
   };
 
-  // Connect Real Browser Screen Share to Input 3
-  const handleConnectScreen = async () => {
+  // Add Screen Capture Input
+  const handleAddScreenCapture = async () => {
+    setShowAddMenu(false);
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
-      if (screenVideoRef.current) {
-        screenVideoRef.current.srcObject = stream;
-        screenVideoRef.current.play();
-      }
-      setScreenActive(true);
-      setPreviewId('inp-3');
-      onNotify?.('Đã kết nối Màn hình trình chiếu vào Input 3 (Preview)!');
+      const vid = document.createElement('video');
+      vid.srcObject = stream;
+      vid.muted = true;
+      vid.playsInline = true;
+      await vid.play();
+      attachMediaPayload({
+        name: 'Desktop Capture',
+        kind: 'screen',
+        videoEl: vid,
+        stream,
+        imgEl: null
+      });
+      onNotify?.('Đã thêm nguồn chia sẻ Màn hình vào Input!');
     } catch {
       onNotify?.('Đã hủy chọn màn hình chia sẻ.');
     }
   };
 
-  // Upload Video file to Input 4 (Media Deck)
-  const handleUploadMediaClip = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const url = URL.createObjectURL(file);
-    setMediaVideoUrl(url);
-    setPreviewId('inp-4');
-    setTimeout(() => {
-      mediaVideoRef.current?.play().catch(() => {});
-    }, 100);
-    onNotify?.(`Đã nạp video "${file.name}" vào Input 4 (Media Deck)!`);
+  // Add Blank Black Input manually
+  const handleAddBlankSlot = () => {
+    setShowAddMenu(false);
+    setInputs((prev) => [...prev, createBlankInput(prev.length + 1)]);
   };
 
-  // Add Custom Image Input to Rack
-  const handleAddImageInput = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const url = URL.createObjectURL(file);
-    const img = new window.Image();
-    img.onload = () => {
-      const newNum = inputs.length + 1;
-      const newInp = {
-        id: `inp-custom-${Date.now()}`,
-        num: newNum,
-        name: `IMG ${newNum} — ${file.name.slice(0, 14)}`,
-        type: 'image',
-        imgElement: img,
-        desc: 'Hình ảnh / Slide tùy chỉnh'
-      };
-      setInputs((prev) => [...prev, newInp]);
-      setPreviewId(newInp.id);
-      onNotify?.(`Đã thêm Input ${newNum} (${file.name}) vào bàn trộn vMix!`);
+  // Remove or Reset Input Slot
+  const handleRemoveInput = (inp) => {
+    if (inp.stream) inp.stream.getTracks().forEach((t) => t.stop());
+    if (inp.videoEl) {
+      inp.videoEl.pause();
+      inp.videoEl.src = '';
+    }
+
+    // Clear overlay references
+    setOverlayChannels((prev) => {
+      const copy = { ...prev };
+      [1, 2, 3, 4].forEach((k) => {
+        if (copy[k] === inp.id) copy[k] = null;
+      });
+      return copy;
+    });
+
+    setInputs((prev) => {
+      // Keep minimum 2 slots (if <= 2 slots, reset this slot back to Blank Black!)
+      if (prev.length <= 2) {
+        return prev.map((item) =>
+          item.id === inp.id ? { ...createBlankInput(item.num), id: item.id } : item
+        );
+      }
+      const filtered = prev
+        .filter((item) => item.id !== inp.id)
+        .map((item, idx) => ({ ...item, num: idx + 1 }));
+
+      if (programId === inp.id) setProgramId(filtered[0]?.id || null);
+      if (previewId === inp.id) setPreviewId(filtered[1]?.id || filtered[0]?.id || null);
+      return filtered;
+    });
+  };
+
+  // Toggle Play/Pause or Restart for a video input
+  const toggleInputPlay = (inpId) => {
+    setInputs((prev) =>
+      prev.map((inp) => {
+        if (inp.id !== inpId || !inp.videoEl) return inp;
+        if (inp.playing) {
+          inp.videoEl.pause();
+          return { ...inp, playing: false };
+        }
+        inp.videoEl.play().catch(() => {});
+        return { ...inp, playing: true };
+      })
+    );
+  };
+
+  const restartInputVideo = (inpId) => {
+    const found = inputs.find((i) => i.id === inpId);
+    if (found?.videoEl) {
+      found.videoEl.currentTime = 0;
+      found.videoEl.play().catch(() => {});
+    }
+  };
+
+  const toggleInputLoop = (inpId) => {
+    setInputs((prev) =>
+      prev.map((inp) => {
+        if (inp.id !== inpId) return inp;
+        const nextLoop = !inp.loop;
+        if (inp.videoEl) inp.videoEl.loop = nextLoop;
+        return { ...inp, loop: nextLoop };
+      })
+    );
+  };
+
+  const toggleInputMute = (inpId) => {
+    setInputs((prev) =>
+      prev.map((inp) => (inp.id === inpId ? { ...inp, muted: !inp.muted } : inp))
+    );
+  };
+
+  const setInputVolume = (inpId, vol) => {
+    setInputs((prev) =>
+      prev.map((inp) => (inp.id === inpId ? { ...inp, volume: Number(vol) } : inp))
+    );
+  };
+
+  // SWITCHER TRANSITIONS
+  const handleCut = () => {
+    const oldPgm = programId;
+    setProgramId(previewId);
+    setPreviewId(oldPgm);
+    setTBar(0);
+  };
+
+  const runAutoTransition = (type) => {
+    setTransType(type);
+    cancelAnimationFrame(transAnimRef.current);
+    const start = performance.now();
+    const dur = transDuration;
+    const targetPvw = previewId;
+    const oldPgm = programId;
+
+    const step = (now) => {
+      const p = Math.min(1, (now - start) / dur);
+      setTBar(p);
+      if (p < 1) {
+        transAnimRef.current = requestAnimationFrame(step);
+      } else {
+        setProgramId(targetPvw);
+        setPreviewId(oldPgm);
+        setTBar(0);
+      }
     };
-    img.src = url;
+    transAnimRef.current = requestAnimationFrame(step);
   };
 
-  // Real Broadcast Program Recording (.WEBM)
+  const handleTBarDrag = (val) => {
+    const n = Number(val);
+    if (n >= 0.99) {
+      const oldPgm = programId;
+      setProgramId(previewId);
+      setPreviewId(oldPgm);
+      setTBar(0);
+    } else {
+      setTBar(n);
+    }
+  };
+
+  const toggleOverlaySlot = (chNum, inpId) => {
+    setOverlayChannels((prev) => ({
+      ...prev,
+      [chNum]: prev[chNum] === inpId ? null : inpId
+    }));
+  };
+
+  // VMIX 26 FULLSCREEN OUTPUT -> OPENS A SEPARATE DEDICATED TAB & ENTERS FULLSCREEN LIVE!
+  const handleToggleFullscreenTab = () => {
+    if (isFullscreenOpen && fullscreenWinRef.current && !fullscreenWinRef.current.closed) {
+      fullscreenWinRef.current.close();
+      fullscreenWinRef.current = null;
+      setIsFullscreenOpen(false);
+      onNotify?.('Đã tắt màn hình Fullscreen Output.');
+      return;
+    }
+
+    const pgmCanvas = programCanvasRef.current;
+    if (!pgmCanvas) return;
+
+    // Open a dedicated new tab/window for Program Output
+    const newWin = window.open('', '_blank');
+    if (!newWin) {
+      onNotify?.('Trình duyệt đã chặn cửa sổ bật lên (Pop-up). Hãy cho phép mở tab mới rồi nhấn lại Fullscreen!');
+      return;
+    }
+
+    fullscreenWinRef.current = newWin;
+    setIsFullscreenOpen(true);
+
+    newWin.document.open();
+    newWin.document.write(`<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <title>vMix 26 — Fullscreen Program Output</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100vw;
+      height: 100vh;
+      background: #000000;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    video {
+      width: 100vw;
+      height: 100vh;
+      object-fit: contain;
+      background: #000000;
+      display: block;
+    }
+    #fs-hint {
+      position: fixed;
+      top: 18px;
+      right: 18px;
+      background: rgba(15, 23, 42, 0.85);
+      color: #e2e8f0;
+      border: 1px solid #334155;
+      padding: 8px 14px;
+      border-radius: 6px;
+      font-size: 13px;
+      cursor: pointer;
+      z-index: 99;
+      transition: opacity 0.25s ease;
+    }
+    #fs-hint:hover { background: #0284c7; color: #fff; }
+  </style>
+</head>
+<body>
+  <video id="vmix-out-video" autoplay muted playsinline></video>
+  <button id="fs-hint">⛶ Nhấn vào đây (hoặc phím F) để phóng Fullscreen tuyệt đối</button>
+  <script>
+    const btn = document.getElementById('fs-hint');
+    function goFS() {
+      const el = document.documentElement;
+      if (el.requestFullscreen) {
+        el.requestFullscreen().then(() => { btn.style.display = 'none'; }).catch(() => {});
+      }
+    }
+    btn.addEventListener('click', goFS);
+    document.addEventListener('dblclick', goFS);
+    document.addEventListener('keydown', (e) => {
+      if (e.key.toLowerCase() === 'f') goFS();
+    });
+    document.addEventListener('fullscreenchange', () => {
+      btn.style.display = document.fullscreenElement ? 'none' : 'block';
+    });
+  </script>
+</body>
+</html>`);
+    newWin.document.close();
+
+    // Attach live 30fps MediaStream from Program Canvas to the separate tab's <video>
+    try {
+      const liveStream = pgmCanvas.captureStream(30);
+      const attachStream = () => {
+        const vEl = newWin.document.getElementById('vmix-out-video');
+        if (vEl) {
+          vEl.srcObject = liveStream;
+          vEl.play().catch(() => {});
+          // Attempt immediate fullscreen entry inside the new tab
+          if (newWin.document.documentElement.requestFullscreen) {
+            newWin.document.documentElement.requestFullscreen().catch(() => {});
+          }
+        }
+      };
+      setTimeout(attachStream, 80);
+    } catch {
+      onNotify?.('Không thể gắn luồng video sang tab Fullscreen.');
+    }
+
+    onNotify?.('Đã mở Tab Fullscreen Output riêng biệt! Mọi chuyển cảnh ở đây sẽ phát trực tiếp sang tab đó.');
+  };
+
+  // RECORD PROGRAM OUTPUT (.WEBM)
   const handleToggleRecord = () => {
     if (isRecording) {
       if (recorderRef.current && recorderRef.current.state === 'recording') {
@@ -659,265 +747,329 @@ export function VMixStudio({ onNotify }) {
         setRecordedUrl(url);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `dnu-vmix-broadcast-${Date.now()}.webm`;
+        a.download = `vmix26-record-${Date.now()}.webm`;
         a.click();
-        onNotify?.('Đã dừng ghi hình và tải xuống file phát sóng .WEBM!');
+        onNotify?.('Đã lưu bản ghi Program Output (.WEBM)!');
       };
       recorderRef.current = rec;
       rec.start();
       setIsRecording(true);
-      onNotify?.('🔴 Bắt đầu ghi hình luồng Program Output (30fps WebM)...');
+      onNotify?.('🔴 Bắt đầu ghi hình Program Output (1280×720 30fps)...');
     } catch {
-      onNotify?.('Trình duyệt không hỗ trợ MediaRecorder WebM.');
+      onNotify?.('Trình duyệt không hỗ trợ ghi WebM.');
     }
   };
 
-  const handleFullscreenProgram = () => {
-    const pgm = programCanvasRef.current;
-    if (pgm?.requestFullscreen) {
-      pgm.requestFullscreen();
-    }
-  };
-
-  const pgmName = inputs.find((i) => i.id === programId)?.name || 'Input 1';
-  const pvwName = inputs.find((i) => i.id === previewId)?.name || 'Input 2';
+  const pgmObj = inputs.find((i) => i.id === programId);
+  const pvwObj = inputs.find((i) => i.id === previewId);
 
   return (
-    <div className="vmix-shell">
-      {/* Hidden Live Media Feeds */}
-      <video ref={webcamVideoRef} className="hidden-source-video" muted playsInline />
-      <video ref={screenVideoRef} className="hidden-source-video" muted playsInline />
-      {mediaVideoUrl && (
-        <video ref={mediaVideoRef} src={mediaVideoUrl} className="hidden-source-video" loop muted playsInline />
-      )}
+    <div
+      className={`vm26-shell ${isDraggingGlobal ? 'dragging-over' : ''}`}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDraggingGlobal(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) {
+          setIsDraggingGlobal(false);
+          setDragOverSlotId(null);
+        }
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDraggingGlobal(false);
+        setDragOverSlotId(null);
+        if (e.dataTransfer?.files?.length) {
+          handleFilesAdded(e.dataTransfer.files, null);
+        }
+      }}
+    >
+      {/* Hidden File Input for Click-to-Upload */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="video/*,image/*"
+        multiple
+        hidden
+        onChange={(e) => {
+          handleFilesAdded(e.target.files, targetSlotForUpload);
+          setTargetSlotForUpload(null);
+          e.target.value = '';
+        }}
+      />
 
-      {/* 1. VMIX TOP BROADCAST CONTROL BAR */}
-      <div className="vmix-topbar">
-        <div className="vmix-brand">
-          <span className="vmix-logo-badge">vMix</span>
-          <div>
-            <strong>DNU Live Production Switcher</strong>
-            <span className="vmix-status-telemetry">
-              1280×720p30 • {isStreaming ? '6000 kbps LIVE' : 'STANDBY'} •{' '}
-              {(isStreaming || isRecording) ? formatElapsed(elapsedSec) : '00:00:00'}
+      {/* 1. VMIX 26 TOP MONITOR BAY: PREVIEW (GREEN) | TRANSITION STRIP & T-BAR | OUTPUT (ORANGE/RED) | MASTER METER */}
+      <div className="vm26-top-bay">
+        {/* PREVIEW MONITOR (GREEN HEADER) */}
+        <div className="vm26-monitor-box">
+          <div className="vm26-mon-bar pvw">
+            <span className="vm26-mon-num">{pvwObj?.num || 2}</span>
+            <span className="vm26-mon-title">{pvwObj?.name || 'Blank 2'}</span>
+            <span className="vm26-mon-tag">PREVIEW</span>
+          </div>
+          <div className="vm26-mon-screen">
+            <canvas ref={previewCanvasRef} width={640} height={360} className="vm26-canvas" />
+          </div>
+        </div>
+
+        {/* CENTER VMIX 26 TRANSITION COLUMN */}
+        <div className="vm26-trans-bay">
+          <div className="vm26-trans-btns">
+            <button type="button" className="vm26-tbtn cut" onClick={handleCut}>
+              Cut
+            </button>
+            <button type="button" className="vm26-tbtn" onClick={() => runAutoTransition('fade')}>
+              Fade
+            </button>
+            <button type="button" className="vm26-tbtn" onClick={() => runAutoTransition('wipe')}>
+              Wipe
+            </button>
+            <button type="button" className="vm26-tbtn" onClick={() => runAutoTransition('slide')}>
+              Slide
+            </button>
+            <button type="button" className="vm26-tbtn" onClick={() => runAutoTransition('zoom')}>
+              Zoom
+            </button>
+            <select
+              className="vm26-dur-select"
+              value={transDuration}
+              onChange={(e) => setTransDuration(Number(e.target.value))}
+              aria-label="Thời gian chuyển cảnh"
+            >
+              <option value={300}>300ms</option>
+              <option value={500}>500ms</option>
+              <option value={1000}>1000ms</option>
+            </select>
+            <button
+              type="button"
+              className={`vm26-tbtn ftb ${ftbActive ? 'active' : ''}`}
+              onClick={() => setFtbActive(!ftbActive)}
+              title="Fade To Black"
+            >
+              FTB
+            </button>
+          </div>
+
+          {/* Vertical T-Bar Hardware Fader */}
+          <div className="vm26-tbar-col" title="Kéo T-Bar để trộn hình thủ công từ Preview sang Output">
+            <div className="vm26-tbar-track">
+              <div className="vm26-tbar-fill" style={{ height: `${tBar * 100}%` }} />
+              <input
+                type="range"
+                min="0"
+                max="1"
+                step="0.01"
+                value={tBar}
+                onChange={(e) => handleTBarDrag(e.target.value)}
+                className="vm26-tbar-vertical"
+                aria-label="T-Bar Fader"
+              />
+            </div>
+            <span className="vm26-tbar-lbl">T-BAR</span>
+          </div>
+        </div>
+
+        {/* PROGRAM / OUTPUT MONITOR (ORANGE-RED HEADER) */}
+        <div className="vm26-monitor-box">
+          <div className="vm26-mon-bar pgm">
+            <span className="vm26-mon-num">{pgmObj?.num || 1}</span>
+            <span className="vm26-mon-title">{pgmObj?.name || 'Blank 1'}</span>
+            <span className="vm26-mon-tag">OUTPUT</span>
+          </div>
+          <div className="vm26-mon-screen">
+            <canvas ref={programCanvasRef} width={1280} height={720} className="vm26-canvas" />
+          </div>
+        </div>
+
+        {/* FAR RIGHT: MASTER OUTPUT VU METER */}
+        <div className="vm26-master-meter" title="Master Stereo Output Level">
+          <div className="vm26-vu-bars">
+            <div className="vm26-vu-rail">
+              <div className="vm26-vu-seg" style={{ height: `${masterMeter.l}%` }} />
+            </div>
+            <div className="vm26-vu-rail">
+              <div className="vm26-vu-seg" style={{ height: `${masterMeter.r}%` }} />
+            </div>
+          </div>
+          <span className="vm26-vu-lbl">M</span>
+        </div>
+      </div>
+
+      {/* 2. MIDDLE AREA: INPUTS RACK (LEFT) + VMIX 26 AUDIO MIXER (RIGHT) */}
+      <div className="vm26-middle-area">
+        {/* INPUTS RACK (Drag & Drop Media Anywhere Here!) */}
+        <div className="vm26-inputs-pane">
+          <div className="vm26-pane-header">
+            <span>
+              <strong>All Inputs ({inputs.length})</strong> — Kéo thả file Ảnh / Video trực tiếp vào ô trống hoặc bất kỳ đâu để nạp nguồn
             </span>
-          </div>
-        </div>
-
-        <div className="vmix-top-controls">
-          <button
-            type="button"
-            className={`vmix-btn ${isRecording ? 'vmix-btn-rec-active' : 'vmix-btn-dark'}`}
-            onClick={handleToggleRecord}
-          >
-            {isRecording ? <Square size={14} /> : <Circle size={14} />}
-            <span>{isRecording ? 'Stop Record' : 'Record (.WEBM)'}</span>
-          </button>
-
-          <button
-            type="button"
-            className={`vmix-btn ${isStreaming ? 'vmix-btn-live-active' : 'vmix-btn-dark'}`}
-            onClick={() => {
-              setIsStreaming(!isStreaming);
-              onNotify?.(!isStreaming ? '🔴 ON AIR: Đã bật chế độ phát sóng trực tiếp!' : 'Đã tắt phát sóng trực tiếp.');
-            }}
-          >
-            <Radio size={14} />
-            <span>{isStreaming ? 'ON AIR (LIVE)' : 'Stream'}</span>
-          </button>
-
-          <button type="button" className="vmix-btn vmix-btn-dark" onClick={handleFullscreenProgram}>
-            <Maximize2 size={14} />
-            <span>Fullscreen</span>
-          </button>
-
-          <button type="button" className="vmix-btn vmix-btn-dark" onClick={handleConnectWebcam}>
-            <Camera size={14} />
-            <span>Bật Webcam</span>
-          </button>
-
-          <button type="button" className="vmix-btn vmix-btn-dark" onClick={handleConnectScreen}>
-            <MonitorPlay size={14} />
-            <span>Share Screen</span>
-          </button>
-
-          <label className="vmix-btn vmix-btn-accent cursor-pointer">
-            <Plus size={14} />
-            <span>Add Image</span>
-            <input type="file" accept="image/*" hidden onChange={handleAddImageInput} />
-          </label>
-        </div>
-      </div>
-
-      {/* 2. DUAL MONITOR BAY: PREVIEW (GREEN) | TRANSITION T-BAR | PROGRAM (RED) */}
-      <div className="vmix-monitors-row">
-        {/* PREVIEW MONITOR (GREEN TALLY) */}
-        <div className="vmix-monitor-card preview-tally">
-          <div className="vmix-monitor-header pvw">
-            <span>PREVIEW (NEXT)</span>
-            <strong className="mono-text">{pvwName}</strong>
-          </div>
-          <div className="vmix-monitor-screen">
-            <canvas ref={previewCanvasRef} width={640} height={360} className="vmix-canvas" />
-          </div>
-        </div>
-
-        {/* CENTER TRANSITION SWITCHER & T-BAR FADER */}
-        <div className="vmix-transition-column">
-          <button type="button" className="vmix-trans-btn cut-btn" onClick={handleCut}>
-            Cut
-          </button>
-          <button type="button" className="vmix-trans-btn" onClick={() => triggerTransition('fade')}>
-            Fade
-          </button>
-          <button type="button" className="vmix-trans-btn" onClick={() => triggerTransition('wipe')}>
-            Wipe
-          </button>
-          <button type="button" className="vmix-trans-btn" onClick={() => triggerTransition('slide')}>
-            Slide
-          </button>
-          <button type="button" className="vmix-trans-btn" onClick={() => triggerTransition('zoom')}>
-            Zoom
-          </button>
-
-          {/* Transition Speed Selector */}
-          <select
-            className="vmix-speed-select"
-            value={transitionMs}
-            onChange={(e) => setTransitionMs(Number(e.target.value))}
-            aria-label="Thời gian chuyển cảnh"
-          >
-            <option value={300}>300ms</option>
-            <option value={500}>500ms</option>
-            <option value={1000}>1000ms</option>
-          </select>
-
-          {/* Hardware-style Manual T-Bar Fader */}
-          <div className="vmix-tbar-box" title="Kéo thanh T-Bar để trộn hình thủ công từ Preview sang Program">
-            <span className="vmix-tbar-label">T-BAR</span>
-            <input
-              type="range"
-              min="0"
-              max="1"
-              step="0.01"
-              value={tBar}
-              onChange={(e) => handleTBarChange(e.target.value)}
-              className="vmix-tbar-slider"
-            />
+            <button
+              type="button"
+              className="vm26-mini-btn"
+              onClick={() => {
+                setTargetSlotForUpload(null);
+                fileInputRef.current?.click();
+              }}
+            >
+              <Upload size={13} /> Tải Ảnh / Video Lên
+            </button>
           </div>
 
-          <button
-            type="button"
-            className={`vmix-trans-btn ftb-btn ${ftbActive ? 'active' : ''}`}
-            onClick={() => setFtbActive(!ftbActive)}
-            title="Fade To Black (Tắt đen màn hình khẩn cấp)"
-          >
-            FTB
-          </button>
-        </div>
-
-        {/* PROGRAM OUTPUT MONITOR (RED TALLY) */}
-        <div className="vmix-monitor-card program-tally">
-          <div className="vmix-monitor-header pgm">
-            <span>PROGRAM (LIVE OUTPUT)</span>
-            <strong className="mono-text">{pgmName}</strong>
-          </div>
-          <div className="vmix-monitor-screen">
-            <canvas ref={programCanvasRef} width={640} height={360} className="vmix-canvas" />
-          </div>
-        </div>
-      </div>
-
-      {/* 3. BOTTOM WORKSPACE: INPUT SWITCHER RACK (LEFT) + MIXER & GT TITLES (RIGHT) */}
-      <div className="vmix-lower-dock">
-        {/* LEFT: INPUT RACK WITH TALLY & 1-2-3-4 OVERLAY BUTTONS */}
-        <div className="vmix-input-bay">
-          <div className="vmix-section-head">
-            <span>INPUTS RACK ({inputs.length} nguồn) — Click để đưa lên Preview (Xanh) • Quick Cut để lên Sóng (Đỏ)</span>
-            <label className="vmix-mini-upload cursor-pointer">
-              <Upload size={13} /> Nạp Video vào Input 4
-              <input type="file" accept="video/*" hidden onChange={handleUploadMediaClip} />
-            </label>
-          </div>
-
-          <div className="vmix-inputs-grid">
+          <div className="vm26-inputs-grid">
             {inputs.map((inp) => {
               const isPgm = inp.id === programId;
               const isPvw = inp.id === previewId;
+              const isDragOver = dragOverSlotId === inp.id;
 
               return (
                 <div
                   key={inp.id}
-                  className={`vmix-input-card ${isPgm ? 'is-pgm' : isPvw ? 'is-pvw' : ''}`}
+                  className={`vm26-input-tile ${isPgm ? 'is-pgm' : isPvw ? 'is-pvw' : ''} ${
+                    isDragOver ? 'drag-highlight' : ''
+                  }`}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDragOverSlotId(inp.id);
+                  }}
+                  onDragLeave={(e) => {
+                    e.stopPropagation();
+                    if (dragOverSlotId === inp.id) setDragOverSlotId(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setIsDraggingGlobal(false);
+                    setDragOverSlotId(null);
+                    if (e.dataTransfer?.files?.length) {
+                      handleFilesAdded(e.dataTransfer.files, inp.id);
+                    }
+                  }}
                 >
+                  {/* Input Top Header Bar (Green = Preview, Orange/Red = Output, Dark = Idle) */}
                   <div
-                    className="vmix-input-header"
+                    className={`vm26-tile-head ${isPgm ? 'pgm' : isPvw ? 'pvw' : ''}`}
                     onClick={() => setPreviewId(inp.id)}
-                    role="button"
-                    tabIndex={0}
                   >
-                    <span className="vmix-inp-num">{inp.num}</span>
-                    <span className="vmix-inp-name">{inp.name}</span>
-                    {isPgm && <span className="tally-pill pgm">LIVE</span>}
-                    {isPvw && !isPgm && <span className="tally-pill pvw">PVW</span>}
+                    <span className="vm26-tile-num">{inp.num}</span>
+                    <span className="vm26-tile-name" title={inp.name}>
+                      {inp.name}
+                    </span>
+                    <button
+                      type="button"
+                      className="vm26-tile-close"
+                      title={inputs.length <= 2 ? 'Xóa về màn hình đen (Blank)' : 'Đóng Input này'}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleRemoveInput(inp);
+                      }}
+                    >
+                      <X size={12} />
+                    </button>
                   </div>
 
+                  {/* Live 16:9 Thumbnail Canvas (Pure Black if Blank) */}
                   <div
-                    className="vmix-input-thumb"
+                    className="vm26-tile-preview"
                     onClick={() => setPreviewId(inp.id)}
                     onDoubleClick={() => {
                       setProgramId(inp.id);
-                      onNotify?.(`Quick Cut: Đã đưa ${inp.name} lên sóng Program!`);
                     }}
                   >
-                    <span className="vmix-thumb-desc">{inp.desc}</span>
-                    {inp.type === 'chroma' && (
-                      <button
-                        type="button"
-                        className={`vmix-chroma-chip ${chromaEnabled ? 'on' : ''}`}
+                    <canvas
+                      ref={(el) => {
+                        if (el) thumbCanvasMapRef.current[inp.id] = el;
+                      }}
+                      width={240}
+                      height={135}
+                      className="vm26-thumb-canvas"
+                    />
+                    {inp.isBlank && (
+                      <div
+                        className="vm26-blank-overlay"
                         onClick={(e) => {
                           e.stopPropagation();
-                          setChromaEnabled(!chromaEnabled);
+                          setTargetSlotForUpload(inp.id);
+                          fileInputRef.current?.click();
                         }}
                       >
-                        Chroma Key: {chromaEnabled ? 'ON' : 'OFF'}
-                      </button>
+                        <Upload size={15} />
+                        <span>Trống (Đen) — Kéo thả / Click chọn media</span>
+                      </div>
                     )}
                   </div>
 
-                  {/* Classic vMix Bottom Input Strip: Quick Cut + Overlay 1 2 3 4 */}
-                  <div className="vmix-input-footer">
-                    <button
-                      type="button"
-                      className="vmix-inp-action"
-                      onClick={() => {
-                        setProgramId(inp.id);
-                        onNotify?.(`Đã chuyển ${inp.name} lên Program!`);
-                      }}
-                    >
-                      Cut
-                    </button>
-                    <div className="vmix-ovl-group">
-                      {[1, 2, 3, 4].map((ovlNum) => {
-                        const isPipThis = ovlNum === 3 && overlays[3] && pipInputId === inp.id;
-                        const isActive = ovlNum === 3 ? isPipThis : overlays[ovlNum];
+                  {/* vMix 26 Bottom Control Bar per Input: Quick Play, Loop, Audio, Overlay 1 2 3 4 */}
+                  <div className="vm26-tile-footer">
+                    <div className="vm26-tile-ctrls">
+                      <button
+                        type="button"
+                        className="vm26-fbtn"
+                        title="Quick Cut lên Output (Program)"
+                        onClick={() => setProgramId(inp.id)}
+                      >
+                        Cut
+                      </button>
+
+                      {inp.kind === 'video' && (
+                        <>
+                          <button
+                            type="button"
+                            className="vm26-fbtn icon"
+                            title={inp.playing ? 'Tạm dừng video' : 'Phát video'}
+                            onClick={() => toggleInputPlay(inp.id)}
+                          >
+                            {inp.playing ? <Pause size={11} /> : <Play size={11} />}
+                          </button>
+                          <button
+                            type="button"
+                            className="vm26-fbtn icon"
+                            title="Phát lại từ đầu"
+                            onClick={() => restartInputVideo(inp.id)}
+                          >
+                            <RotateCcw size={11} />
+                          </button>
+                          <button
+                            type="button"
+                            className={`vm26-fbtn icon ${inp.loop ? 'active' : ''}`}
+                            title="Lặp lại (Loop)"
+                            onClick={() => toggleInputLoop(inp.id)}
+                          >
+                            <Repeat size={11} />
+                          </button>
+                        </>
+                      )}
+
+                      {inp.kind === 'video' && (
+                        <button
+                          type="button"
+                          className={`vm26-fbtn icon ${inp.muted ? 'muted' : ''}`}
+                          title="Tắt / Bật tiếng Input"
+                          onClick={() => toggleInputMute(inp.id)}
+                        >
+                          {inp.muted ? <VolumeX size={11} /> : <Volume2 size={11} />}
+                        </button>
+                      )}
+                    </div>
+
+                    {/* 4 Overlay Channel Triggers: 1 2 3 4 */}
+                    <div className="vm26-ovl-row">
+                      {[1, 2, 3, 4].map((ch) => {
+                        const isOn = overlayChannels[ch] === inp.id;
                         return (
                           <button
-                            key={ovlNum}
+                            key={ch}
                             type="button"
-                            className={`vmix-ovl-btn ${isActive ? 'active' : ''}`}
+                            className={`vm26-ovl-btn ${isOn ? 'active' : ''}`}
                             title={
-                              ovlNum === 1
-                                ? 'Overlay 1: Lower-Third Tiêu đề'
-                                : ovlNum === 2
-                                ? 'Overlay 2: Logo LIVE & Đồng hồ'
-                                : ovlNum === 3
-                                ? `Overlay 3: Đưa ${inp.name} thành khung nhỏ PiP`
-                                : 'Overlay 4: Chữ chạy Breaking News'
+                              ch <= 2
+                                ? `Overlay ${ch} (Phủ toàn màn hình — hợp với ảnh PNG/Logo)`
+                                : `Overlay ${ch} (Khung nhỏ PiP góc ${ch === 3 ? 'trên' : 'dưới'} phải)`
                             }
-                            onClick={() => toggleOverlay(ovlNum, inp.id)}
+                            onClick={() => toggleOverlaySlot(ch, inp.id)}
                           >
-                            {ovlNum}
+                            {ch}
                           </button>
                         );
                       })}
@@ -929,127 +1081,149 @@ export function VMixStudio({ onNotify }) {
           </div>
         </div>
 
-        {/* RIGHT: VMIX AUDIO MIXER & GT TITLE OVERLAY CONTROL */}
-        <div className="vmix-right-console">
-          <div className="vmix-console-tabs">
-            <button
-              type="button"
-              className={`vmix-ctab ${dockTab === 'titles' ? 'active' : ''}`}
-              onClick={() => setDockTab('titles')}
-            >
-              <Type size={14} /> Overlays & GT Titles
-            </button>
-            <button
-              type="button"
-              className={`vmix-ctab ${dockTab === 'mixer' ? 'active' : ''}`}
-              onClick={() => setDockTab('mixer')}
-            >
-              <Volume2 size={14} /> Audio Mixer
-            </button>
+        {/* RIGHT: VMIX 26 AUDIO MIXER DOCK */}
+        <div className="vm26-mixer-pane">
+          <div className="vm26-pane-header">
+            <strong>Audio Mixer</strong>
+            <span className="mono-text">{masterMuted ? 'MUTED' : `${masterVol}%`}</span>
           </div>
 
-          {dockTab === 'titles' ? (
-            <div className="vmix-titles-panel">
-              <div className="vmix-ovl-toggles">
-                {[
-                  { n: 1, label: '1: Lower-Third' },
-                  { n: 2, label: '2: LIVE Bug' },
-                  { n: 3, label: '3: PiP Góc Phải' },
-                  { n: 4, label: '4: Ticker Chạy Chữ' }
-                ].map((o) => (
-                  <button
-                    key={o.n}
-                    type="button"
-                    className={`vmix-ovl-pill ${overlays[o.n] ? 'active' : ''}`}
-                    onClick={() => toggleOverlay(o.n)}
-                  >
-                    {o.label}
-                  </button>
-                ))}
+          <div className="vm26-mixer-list">
+            {/* Master Bus */}
+            <div className="vm26-mix-row master">
+              <div className="vm26-mix-top">
+                <span className="vm26-mix-name">Master</span>
+                <button
+                  type="button"
+                  className={`vm26-mix-mute ${masterMuted ? 'muted' : ''}`}
+                  onClick={() => setMasterMuted(!masterMuted)}
+                >
+                  {masterMuted ? <VolumeX size={13} /> : <Volume2 size={13} />}
+                </button>
               </div>
-
-              <div className="vmix-field">
-                <label>Tiêu đề chính (Overlay 1 — Lower-Third)</label>
-                <input
-                  type="text"
-                  value={gtTitle.headline}
-                  onChange={(e) => setGtTitle({ ...gtTitle, headline: e.target.value })}
-                />
-              </div>
-
-              <div className="vmix-field">
-                <label>Dòng phụ / Chức danh khách mời</label>
-                <input
-                  type="text"
-                  value={gtTitle.subline}
-                  onChange={(e) => setGtTitle({ ...gtTitle, subline: e.target.value })}
-                />
-              </div>
-
-              <div className="vmix-field">
-                <label>Tên Kênh / Logo Bug (Overlay 2)</label>
-                <input
-                  type="text"
-                  value={gtTitle.stationBug}
-                  onChange={(e) => setGtTitle({ ...gtTitle, stationBug: e.target.value })}
-                />
-              </div>
-
-              <div className="vmix-field">
-                <label>Nội dung chữ chạy (Overlay 4 — News Ticker)</label>
-                <textarea
-                  rows={2}
-                  value={gtTitle.ticker}
-                  onChange={(e) => setGtTitle({ ...gtTitle, ticker: e.target.value })}
-                />
-              </div>
+              <input
+                type="range"
+                min="0"
+                max="100"
+                value={masterVol}
+                onChange={(e) => setMasterVol(Number(e.target.value))}
+                className="vm26-mix-slider"
+              />
             </div>
-          ) : (
-            <div className="vmix-mixer-panel">
-              {mixer.map((ch) => (
-                <div key={ch.id} className="vmix-mixer-strip">
-                  <div className="vmix-vu-bar-wrap">
-                    <div className="vmix-vu-bar-fill" style={{ height: `${ch.level}%` }} />
-                  </div>
-                  <input
-                    type="range"
-                    min="0"
-                    max="100"
-                    value={ch.vol}
-                    className="vmix-fader-range"
-                    onChange={(e) =>
-                      setMixer((prev) =>
-                        prev.map((c) => (c.id === ch.id ? { ...c, vol: Number(e.target.value) } : c))
-                      )
-                    }
-                  />
-                  <span className="vmix-mixer-pct">{ch.vol}%</span>
+
+            {/* Individual Inputs Audio Strips */}
+            {inputs.map((inp) => (
+              <div key={`mix-${inp.id}`} className="vm26-mix-row">
+                <div className="vm26-mix-top">
+                  <span className="vm26-mix-name">
+                    {inp.num}. {inp.name}
+                  </span>
                   <button
                     type="button"
-                    className={`vmix-mute-btn ${ch.muted ? 'muted' : ''}`}
-                    onClick={() =>
-                      setMixer((prev) =>
-                        prev.map((c) => (c.id === ch.id ? { ...c, muted: !c.muted } : c))
-                      )
-                    }
+                    className={`vm26-mix-mute ${inp.muted ? 'muted' : ''}`}
+                    onClick={() => toggleInputMute(inp.id)}
                   >
-                    {ch.muted ? <VolumeX size={13} /> : <Volume2 size={13} />}
+                    {inp.muted ? <VolumeX size={13} /> : <Volume2 size={13} />}
                   </button>
-                  <strong className="vmix-mixer-lbl">{ch.name}</strong>
                 </div>
-              ))}
+                <input
+                  type="range"
+                  min="0"
+                  max="100"
+                  value={inp.volume}
+                  onChange={(e) => setInputVolume(inp.id, e.target.value)}
+                  className="vm26-mix-slider"
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* 3. SIGNATURE VMIX 26 BOTTOM FOOTER BAR */}
+      <div className="vm26-footer-bar">
+        {/* Left: Add Input Button with vMix 26 Popup Picker */}
+        <div className="vm26-add-wrap">
+          <button
+            type="button"
+            className="vm26-foot-btn add-input"
+            onClick={() => setShowAddMenu((s) => !s)}
+          >
+            <Plus size={15} />
+            <span>Add Input</span>
+          </button>
+
+          {showAddMenu && (
+            <div className="vm26-add-popover">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAddMenu(false);
+                  setTargetSlotForUpload(null);
+                  fileInputRef.current?.click();
+                }}
+              >
+                <Film size={15} /> Video / Image File (MP4, WebM, PNG, JPG)
+              </button>
+              <button type="button" onClick={handleAddWebcam}>
+                <Camera size={15} /> Camera (Webcam)
+              </button>
+              <button type="button" onClick={handleAddScreenCapture}>
+                <MonitorPlay size={15} /> Desktop / Screen Capture
+              </button>
+              <button type="button" onClick={handleAddBlankSlot}>
+                <FolderPlus size={15} /> Blank Input (Màn hình đen)
+              </button>
             </div>
           )}
+        </div>
+
+        {/* Center: vMix 26 Main Output Controls (Record, Stream, Fullscreen Separate Tab) */}
+        <div className="vm26-foot-center">
+          <button
+            type="button"
+            className={`vm26-foot-btn ${isRecording ? 'active-red' : ''}`}
+            onClick={handleToggleRecord}
+          >
+            {isRecording ? <Square size={14} /> : <Circle size={14} />}
+            <span>{isRecording ? `Recording (${formatClock(elapsedSec)})` : 'Record'}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`vm26-foot-btn ${isStreaming ? 'active-red' : ''}`}
+            onClick={() => {
+              setIsStreaming(!isStreaming);
+              onNotify?.(!isStreaming ? 'Đang bật trạng thái Stream ON AIR.' : 'Đã tắt Stream.');
+            }}
+          >
+            <Radio size={14} />
+            <span>{isStreaming ? 'Stream (LIVE)' : 'Stream'}</span>
+          </button>
+
+          <button
+            id="btn-vmix-fullscreen-tab"
+            type="button"
+            className={`vm26-foot-btn ${isFullscreenOpen ? 'active-green' : ''}`}
+            onClick={handleToggleFullscreenTab}
+            title="Mở 1 tab trình duyệt riêng biệt phát trực tiếp Program Output và phóng toàn màn hình"
+          >
+            <Maximize2 size={14} />
+            <span>{isFullscreenOpen ? 'Fullscreen (ON)' : 'Fullscreen'}</span>
+          </button>
 
           {recordedUrl && (
-            <div className="vmix-rec-done">
-              <CheckCircle2 size={15} className="text-ok" />
-              <span>File phát sóng đã sẵn sàng!</span>
-              <a href={recordedUrl} download="dnu-vmix-broadcast.webm" className="vmix-btn vmix-btn-accent">
-                <Download size={13} /> Tải .WEBM
-              </a>
-            </div>
+            <a href={recordedUrl} download="vmix26-output.webm" className="vm26-foot-btn active-blue">
+              Tải Video Đã Ghi (.WEBM)
+            </a>
           )}
+        </div>
+
+        {/* Right: vMix 26 Telemetry */}
+        <div className="vm26-foot-telemetry">
+          <span>1280×720 30p</span>
+          <span>•</span>
+          <span>vMix 26 Web</span>
         </div>
       </div>
     </div>

@@ -2446,157 +2446,85 @@ textarea {
 }
 
 /* ==========================================================================
-   VMIX LIVE PRODUCTION SWITCHER (Dual Preview/Program, T-Bar, Overlays, Mixer)
+   VMIX 26 LIVE PRODUCTION SWITCHER (Authentic vMix 26 Dark Console)
    ========================================================================== */
-.vmix-shell {
-  background: #14161a;
-  color: #e4e7ec;
-  border: 1px solid #282c34;
-  border-radius: var(--radius-md);
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-}
-
-.vmix-topbar {
-  background: #1c1f26;
-  border-bottom: 1px solid #2d323e;
-  padding: 0.6rem 0.95rem;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  flex-wrap: wrap;
-}
-
-.vmix-brand {
-  display: flex;
-  align-items: center;
-  gap: 0.65rem;
-}
-
-.vmix-brand div {
-  display: flex;
-  flex-direction: column;
-}
-
-.vmix-brand strong {
-  font-size: 0.88rem;
-  line-height: 1.2;
-}
-
-.vmix-logo-badge {
-  background: #0284c7;
-  color: #ffffff;
-  font-weight: 800;
-  font-size: 0.85rem;
-  padding: 0.25rem 0.55rem;
-  border-radius: 5px;
-  letter-spacing: -0.02em;
-}
-
-.vmix-status-telemetry {
-  font-family: var(--font-mono);
-  font-size: 0.72rem;
-  color: #94a3b8;
-}
-
-.vmix-top-controls {
-  display: flex;
-  align-items: center;
-  gap: 0.45rem;
-  flex-wrap: wrap;
-}
-
-.vmix-btn {
-  border-radius: 5px;
-  padding: 0.38rem 0.72rem;
-  font-size: 0.76rem;
-  font-weight: 600;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.38rem;
-  border: 1px solid transparent;
-  transition: all 0.14s ease;
-}
-
-.vmix-btn-dark {
-  background: #252932;
-  color: #e2e8f0;
-  border-color: #363c4a;
-}
-
-.vmix-btn-dark:hover {
-  background: #313744;
-}
-
-.vmix-btn-accent {
-  background: #0284c7;
-  color: #ffffff;
-}
-
-.vmix-btn-accent:hover {
-  background: #0369a1;
-}
-
-.vmix-btn-rec-active,
-.vmix-btn-live-active {
-  background: #dc2626;
-  color: #ffffff;
-  border-color: #ef4444;
-  box-shadow: 0 0 12px rgba(220, 38, 38, 0.45);
-}
-
-/* Dual Monitors + Center Transition Column */
-.vmix-monitors-row {
-  display: grid;
-  grid-template-columns: 1fr 104px 1fr;
-  gap: 0.65rem;
-  padding: 0.75rem;
-  background: #0e1014;
-  border-bottom: 1px solid #282c34;
-  align-items: stretch;
-}
-
-.vmix-monitor-card {
-  background: #181b21;
+.vm26-shell {
+  background: #171717;
+  color: #e5e5e5;
+  border: 1px solid #2e2e2e;
   border-radius: 6px;
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  border: 2px solid #2c313c;
+  user-select: none;
 }
 
-.vmix-monitor-card.preview-tally {
-  border-color: #22c55e;
+.vm26-shell.dragging-over {
+  outline: 2px dashed #38bdf8;
+  outline-offset: -3px;
 }
 
-.vmix-monitor-card.program-tally {
-  border-color: #ef4444;
+/* 1. TOP MONITOR BAY: Preview | Transitions + Vertical T-Bar | Output | Master Meter */
+.vm26-top-bay {
+  display: grid;
+  grid-template-columns: 1fr 142px 1fr 30px;
+  gap: 6px;
+  padding: 6px;
+  background: #101010;
+  border-bottom: 1px solid #2b2b2b;
+  align-items: stretch;
 }
 
-.vmix-monitor-header {
-  padding: 0.35rem 0.7rem;
+.vm26-monitor-box {
+  background: #000000;
+  border: 1px solid #2c2c2c;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.vm26-mon-bar {
+  height: 24px;
+  padding: 0 0.5rem;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 0.45rem;
   font-size: 0.72rem;
   font-weight: 700;
-  letter-spacing: 0.04em;
 }
 
-.vmix-monitor-header.pvw {
-  background: rgba(34, 197, 94, 0.18);
-  color: #4ade80;
+/* Classic vMix 26 Green Preview & Orange-Red Output bars */
+.vm26-mon-bar.pvw {
+  background: #15803d;
+  color: #ffffff;
 }
 
-.vmix-monitor-header.pgm {
-  background: rgba(239, 68, 68, 0.22);
-  color: #fca5a5;
+.vm26-mon-bar.pgm {
+  background: #c2410c;
+  color: #ffffff;
 }
 
-.vmix-monitor-screen {
+.vm26-mon-num {
+  font-family: var(--font-mono);
+  background: rgba(0, 0, 0, 0.35);
+  padding: 0.04rem 0.32rem;
+  border-radius: 2px;
+}
+
+.vm26-mon-title {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vm26-mon-tag {
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  opacity: 0.9;
+}
+
+.vm26-mon-screen {
   background: #000000;
   aspect-ratio: 16 / 9;
   display: flex;
@@ -2604,447 +2532,568 @@ textarea {
   justify-content: center;
 }
 
-.vmix-canvas {
+.vm26-canvas {
   width: 100%;
   height: 100%;
   display: block;
+  background: #000000;
 }
 
-.vmix-transition-column {
-  background: #1a1d24;
-  border: 1px solid #2d323e;
-  border-radius: 6px;
-  padding: 0.45rem 0.35rem;
+/* Center Transition Column + Vertical T-Bar */
+.vm26-trans-bay {
+  background: #1c1c1c;
+  border: 1px solid #2f2f2f;
+  padding: 5px;
+  display: grid;
+  grid-template-columns: 1fr 38px;
+  gap: 5px;
+}
+
+.vm26-trans-btns {
   display: flex;
   flex-direction: column;
-  align-items: stretch;
   justify-content: space-between;
-  gap: 0.3rem;
+  gap: 4px;
 }
 
-.vmix-trans-btn {
-  background: #282d38;
-  border: 1px solid #3a4150;
-  color: #f1f5f9;
-  padding: 0.38rem 0.25rem;
-  border-radius: 4px;
-  font-size: 0.75rem;
+.vm26-tbtn {
+  background: #2b2b2b;
+  border: 1px solid #3f3f3f;
+  color: #f3f4f6;
+  padding: 0.3rem 0.25rem;
+  border-radius: 3px;
+  font-size: 0.72rem;
   font-weight: 700;
   cursor: pointer;
-  transition: all 0.12s ease;
 }
 
-.vmix-trans-btn:hover {
-  background: #363e4d;
+.vm26-tbtn:hover {
+  background: #3a3a3a;
   border-color: #60a5fa;
 }
 
-.vmix-trans-btn.cut-btn {
-  background: #0284c7;
-  border-color: #38bdf8;
-  color: #ffffff;
+.vm26-tbtn.cut {
+  background: #334155;
+  border-color: #475569;
 }
 
-.vmix-trans-btn.ftb-btn {
-  background: #26181c;
+.vm26-tbtn.ftb {
+  background: #2b1a1a;
   border-color: #7f1d1d;
   color: #fca5a5;
 }
 
-.vmix-trans-btn.ftb-btn.active {
+.vm26-tbtn.ftb.active {
   background: #dc2626;
   color: #ffffff;
 }
 
-.vmix-speed-select {
-  background: #111318;
-  border: 1px solid #363c4a;
-  color: #93c5fd;
-  font-family: var(--font-mono);
-  font-size: 0.7rem;
-  padding: 0.22rem;
-  border-radius: 4px;
-}
-
-.vmix-tbar-box {
-  background: #111318;
-  border: 1px solid #2f3542;
-  border-radius: 4px;
-  padding: 0.35rem 0.2rem;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.25rem;
-}
-
-.vmix-tbar-label {
-  font-family: var(--font-mono);
-  font-size: 0.62rem;
-  font-weight: 700;
-  color: #94a3b8;
-}
-
-.vmix-tbar-slider {
-  width: 100%;
-  accent-color: #38bdf8;
-  cursor: ew-resize;
-}
-
-/* Lower Dock: Input Bay + Audio Mixer & GT Titles */
-.vmix-lower-dock {
-  display: grid;
-  grid-template-columns: 1.55fr 1fr;
-  gap: 1px;
-  background: #282c34;
-}
-
-.vmix-input-bay {
-  background: #16191f;
-  padding: 0.85rem;
-}
-
-.vmix-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  margin-bottom: 0.75rem;
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: #94a3b8;
-  flex-wrap: wrap;
-}
-
-.vmix-mini-upload {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  background: #232730;
-  border: 1px solid #363c4a;
-  color: #38bdf8;
-  padding: 0.26rem 0.55rem;
-  border-radius: 4px;
-  font-size: 0.73rem;
-}
-
-.vmix-inputs-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
-  gap: 0.65rem;
-}
-
-.vmix-input-card {
-  background: #1e222b;
-  border: 2px solid #2d3340;
-  border-radius: 6px;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  transition: border-color 0.14s ease;
-}
-
-.vmix-input-card.is-pvw {
-  border-color: #22c55e;
-}
-
-.vmix-input-card.is-pgm {
-  border-color: #ef4444;
-}
-
-.vmix-input-header {
-  background: #171a21;
-  padding: 0.35rem 0.5rem;
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  font-size: 0.75rem;
-  cursor: pointer;
-}
-
-.vmix-inp-num {
-  font-family: var(--font-mono);
-  font-weight: 700;
-  background: #2b313f;
-  color: #e2e8f0;
-  padding: 0.08rem 0.35rem;
-  border-radius: 3px;
-  font-size: 0.7rem;
-}
-
-.vmix-inp-name {
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  flex: 1;
-}
-
-.tally-pill {
-  font-family: var(--font-mono);
-  font-size: 0.62rem;
-  font-weight: 800;
-  padding: 0.08rem 0.32rem;
-  border-radius: 3px;
-}
-
-.tally-pill.pgm {
-  background: #dc2626;
-  color: #ffffff;
-}
-
-.tally-pill.pvw {
-  background: #16a34a;
-  color: #ffffff;
-}
-
-.vmix-input-thumb {
-  padding: 0.75rem 0.6rem;
-  min-height: 66px;
-  background: #12151b;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
-  gap: 0.4rem;
-  cursor: pointer;
-}
-
-.vmix-thumb-desc {
-  font-size: 0.72rem;
-  color: #94a3b8;
-  line-height: 1.35;
-}
-
-.vmix-chroma-chip {
+.vm26-dur-select {
+  background: #141414;
+  border: 1px solid #3c3c3c;
+  color: #cbd5e1;
   font-family: var(--font-mono);
   font-size: 0.66rem;
-  font-weight: 700;
-  padding: 0.16rem 0.45rem;
+  padding: 0.2rem 0.1rem;
   border-radius: 3px;
-  border: 1px solid #334155;
-  background: #1e293b;
-  color: #94a3b8;
-  cursor: pointer;
 }
 
-.vmix-chroma-chip.on {
-  background: #15803d;
-  border-color: #22c55e;
-  color: #ffffff;
-}
-
-.vmix-input-footer {
-  background: #171a21;
-  border-top: 1px solid #2b313f;
-  padding: 0.3rem 0.45rem;
+.vm26-tbar-col {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: space-between;
-  gap: 0.35rem;
-}
-
-.vmix-inp-action {
-  background: #282e3b;
-  border: 1px solid #3a4254;
-  color: #e2e8f0;
-  font-size: 0.7rem;
-  font-weight: 700;
-  padding: 0.18rem 0.5rem;
+  background: #121212;
+  border: 1px solid #2e2e2e;
   border-radius: 3px;
-  cursor: pointer;
+  padding: 4px 2px;
 }
 
-.vmix-inp-action:hover {
-  background: #dc2626;
-  border-color: #ef4444;
-  color: #ffffff;
+.vm26-tbar-track {
+  position: relative;
+  width: 20px;
+  flex: 1;
+  min-height: 120px;
+  background: #242424;
+  border-radius: 3px;
+  overflow: hidden;
+  display: flex;
+  align-items: flex-end;
 }
 
-.vmix-ovl-group {
+.vm26-tbar-fill {
+  width: 100%;
+  background: #0284c7;
+}
+
+.vm26-tbar-vertical {
+  position: absolute;
+  width: 135px;
+  height: 24px;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%) rotate(-90deg);
+  opacity: 0;
+  cursor: ns-resize;
+}
+
+.vm26-tbar-lbl {
+  font-family: var(--font-mono);
+  font-size: 0.58rem;
+  font-weight: 700;
+  color: #9ca3af;
+  margin-top: 3px;
+}
+
+/* Far Right Master VU Meter */
+.vm26-master-meter {
+  background: #121212;
+  border: 1px solid #2d2d2d;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.vm26-vu-bars {
+  flex: 1;
+  width: 100%;
   display: flex;
   gap: 3px;
 }
 
-.vmix-ovl-btn {
-  width: 22px;
-  height: 22px;
-  border-radius: 3px;
-  border: 1px solid #3a4254;
-  background: #232833;
-  color: #94a3b8;
-  font-family: var(--font-mono);
-  font-size: 0.68rem;
-  font-weight: 700;
-  cursor: pointer;
-}
-
-.vmix-ovl-btn.active {
-  background: #0284c7;
-  border-color: #38bdf8;
-  color: #ffffff;
-}
-
-/* Right Console: GT Titles & Audio Mixer */
-.vmix-right-console {
-  background: #181b22;
-  padding: 0.85rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-}
-
-.vmix-console-tabs {
-  display: flex;
-  gap: 0.35rem;
-  border-bottom: 1px solid #2c3240;
-  padding-bottom: 0.55rem;
-}
-
-.vmix-ctab {
+.vm26-vu-rail {
   flex: 1;
-  background: #222630;
-  border: 1px solid #323846;
-  color: #94a3b8;
-  padding: 0.4rem 0.6rem;
-  border-radius: 5px;
-  font-size: 0.76rem;
-  font-weight: 600;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.35rem;
-}
-
-.vmix-ctab.active {
-  background: #0284c7;
-  border-color: #38bdf8;
-  color: #ffffff;
-}
-
-.vmix-ovl-toggles {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0.35rem;
-  margin-bottom: 0.65rem;
-}
-
-.vmix-ovl-pill {
-  background: #222630;
-  border: 1px solid #343a49;
-  color: #cbd5e1;
-  padding: 0.34rem 0.5rem;
-  border-radius: 4px;
-  font-size: 0.72rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.vmix-ovl-pill.active {
-  background: rgba(2, 132, 199, 0.24);
-  border-color: #38bdf8;
-  color: #7dd3fc;
-}
-
-.vmix-field {
-  margin-bottom: 0.6rem;
-}
-
-.vmix-field label {
-  display: block;
-  font-size: 0.73rem;
-  font-weight: 600;
-  color: #94a3b8;
-  margin-bottom: 0.25rem;
-}
-
-.vmix-field input,
-.vmix-field textarea {
-  width: 100%;
-  background: #111318;
-  border: 1px solid #343a49;
-  color: #f1f5f9;
-  padding: 0.42rem 0.6rem;
-  border-radius: 4px;
-  font-size: 0.78rem;
-}
-
-.vmix-mixer-panel {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 0.5rem;
-}
-
-.vmix-mixer-strip {
-  background: #12151b;
-  border: 1px solid #2b313f;
-  border-radius: 6px;
-  padding: 0.55rem 0.35rem;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.4rem;
-}
-
-.vmix-vu-bar-wrap {
-  width: 14px;
-  height: 92px;
-  background: #1e232e;
-  border-radius: 3px;
+  background: #212121;
   display: flex;
   align-items: flex-end;
   overflow: hidden;
 }
 
-.vmix-vu-bar-fill {
+.vm26-vu-seg {
   width: 100%;
-  background: linear-gradient(to top, #10b981 0%, #34d399 65%, #f59e0b 85%, #ef4444 100%);
-  transition: height 0.1s linear;
+  background: linear-gradient(to top, #16a34a 0%, #22c55e 68%, #eab308 85%, #ef4444 100%);
+  transition: height 0.08s linear;
 }
 
-.vmix-fader-range {
-  width: 100%;
-  accent-color: #38bdf8;
-}
-
-.vmix-mixer-pct {
+.vm26-vu-lbl {
   font-family: var(--font-mono);
-  font-size: 0.68rem;
-  color: #38bdf8;
+  font-size: 0.65rem;
+  font-weight: 700;
+  color: #9ca3af;
 }
 
-.vmix-mute-btn {
-  background: #232833;
-  border: 1px solid #384052;
-  color: #e2e8f0;
-  padding: 0.25rem 0.45rem;
-  border-radius: 4px;
-  cursor: pointer;
+/* 2. MIDDLE AREA: Inputs Grid + Right Audio Mixer */
+.vm26-middle-area {
+  display: grid;
+  grid-template-columns: 1fr 245px;
+  background: #141414;
+  min-height: 290px;
 }
 
-.vmix-mute-btn.muted {
-  background: #dc2626;
-  border-color: #ef4444;
-  color: #ffffff;
+.vm26-inputs-pane {
+  padding: 0.65rem;
+  border-right: 1px solid #2c2c2c;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
 }
 
-.vmix-mixer-lbl {
-  font-size: 0.7rem;
-  color: #cbd5e1;
-  text-align: center;
-}
-
-.vmix-rec-done {
-  margin-top: auto;
-  background: #111827;
-  border: 1px solid #1e3a8a;
-  border-radius: 5px;
-  padding: 0.5rem 0.65rem;
+.vm26-pane-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
   font-size: 0.74rem;
+  color: #a3a3a3;
+  flex-wrap: wrap;
+}
+
+.vm26-pane-header strong {
+  color: #f5f5f5;
+}
+
+.vm26-mini-btn {
+  background: #262626;
+  border: 1px solid #404040;
+  color: #e5e5e5;
+  padding: 0.28rem 0.6rem;
+  border-radius: 3px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.vm26-mini-btn:hover {
+  background: #333333;
+  border-color: #60a5fa;
+}
+
+.vm26-inputs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 0.6rem;
+  align-content: start;
+}
+
+.vm26-input-tile {
+  background: #1f1f1f;
+  border: 2px solid #2f2f2f;
+  border-radius: 4px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.vm26-input-tile.is-pvw {
+  border-color: #16a34a;
+}
+
+.vm26-input-tile.is-pgm {
+  border-color: #ea580c;
+}
+
+.vm26-input-tile.drag-highlight {
+  border-color: #38bdf8;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.3);
+}
+
+.vm26-tile-head {
+  background: #2b2b2b;
+  padding: 0.25rem 0.4rem;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.vm26-tile-head.pvw {
+  background: #15803d;
+  color: #ffffff;
+}
+
+.vm26-tile-head.pgm {
+  background: #c2410c;
+  color: #ffffff;
+}
+
+.vm26-tile-num {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  background: rgba(0, 0, 0, 0.32);
+  padding: 0.03rem 0.28rem;
+  border-radius: 2px;
+  font-size: 0.68rem;
+}
+
+.vm26-tile-name {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vm26-tile-close {
+  background: transparent;
+  border: none;
+  color: inherit;
+  opacity: 0.7;
+  cursor: pointer;
+  display: inline-flex;
+  padding: 2px;
+}
+
+.vm26-tile-close:hover {
+  opacity: 1;
+}
+
+.vm26-tile-preview {
+  position: relative;
+  background: #000000;
+  aspect-ratio: 16 / 9;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.vm26-thumb-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.vm26-blank-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+  color: #525252;
+  font-size: 0.69rem;
+  text-align: center;
+  padding: 0.5rem;
+  transition: color 0.14s ease, background 0.14s ease;
+}
+
+.vm26-blank-overlay:hover {
+  color: #93c5fd;
+  background: rgba(2, 132, 199, 0.12);
+}
+
+.vm26-tile-footer {
+  background: #232323;
+  border-top: 1px solid #333333;
+  padding: 0.26rem 0.35rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem;
+}
+
+.vm26-tile-ctrls {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.vm26-fbtn {
+  background: #323232;
+  border: 1px solid #454545;
+  color: #e5e5e5;
+  font-size: 0.67rem;
+  font-weight: 700;
+  padding: 0.15rem 0.4rem;
+  border-radius: 2px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.vm26-fbtn.icon {
+  padding: 0.18rem 0.28rem;
+}
+
+.vm26-fbtn:hover {
+  background: #444444;
+}
+
+.vm26-fbtn.active {
+  background: #0284c7;
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+.vm26-fbtn.muted {
+  background: #b91c1c;
+  border-color: #ef4444;
+  color: #ffffff;
+}
+
+.vm26-ovl-row {
+  display: flex;
+  gap: 2px;
+}
+
+.vm26-ovl-btn {
+  width: 20px;
+  height: 20px;
+  background: #2f2f2f;
+  border: 1px solid #444444;
+  color: #a3a3a3;
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+  border-radius: 2px;
+  cursor: pointer;
+}
+
+.vm26-ovl-btn.active {
+  background: #16a34a;
+  border-color: #22c55e;
+  color: #ffffff;
+}
+
+/* Right Audio Mixer Pane */
+.vm26-mixer-pane {
+  background: #191919;
+  padding: 0.65rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.vm26-mixer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.vm26-mix-row {
+  background: #222222;
+  border: 1px solid #303030;
+  border-radius: 3px;
+  padding: 0.4rem 0.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.vm26-mix-row.master {
+  border-color: #0284c7;
+  background: #1b2432;
+}
+
+.vm26-mix-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+  font-size: 0.72rem;
+}
+
+.vm26-mix-name {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vm26-mix-mute {
+  background: #303030;
+  border: 1px solid #444444;
+  color: #22c55e;
+  padding: 0.15rem 0.3rem;
+  border-radius: 2px;
+  cursor: pointer;
+}
+
+.vm26-mix-mute.muted {
+  background: #dc2626;
+  border-color: #ef4444;
+  color: #ffffff;
+}
+
+.vm26-mix-slider {
+  width: 100%;
+  accent-color: #22c55e;
+}
+
+/* 3. SIGNATURE VMIX 26 BOTTOM FOOTER BAR */
+.vm26-footer-bar {
+  background: #202020;
+  border-top: 1px solid #333333;
+  padding: 0.45rem 0.75rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.vm26-add-wrap {
+  position: relative;
+}
+
+.vm26-add-popover {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  width: 265px;
+  background: #1f1f1f;
+  border: 1px solid #3f3f46;
+  border-radius: 5px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.6);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 40;
+}
+
+.vm26-add-popover button {
+  background: transparent;
+  border: none;
+  color: #e5e5e5;
+  padding: 0.5rem 0.65rem;
+  border-radius: 4px;
+  font-size: 0.76rem;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.vm26-add-popover button:hover {
+  background: #0284c7;
+  color: #ffffff;
+}
+
+.vm26-foot-center {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.vm26-foot-btn {
+  background: #2e2e2e;
+  border: 1px solid #444444;
+  color: #f3f4f6;
+  padding: 0.38rem 0.8rem;
+  border-radius: 3px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.vm26-foot-btn:hover {
+  background: #3d3d3d;
+}
+
+.vm26-foot-btn.add-input {
+  background: #0369a1;
+  border-color: #0284c7;
+}
+
+.vm26-foot-btn.active-red {
+  background: #dc2626;
+  border-color: #ef4444;
+  color: #ffffff;
+}
+
+.vm26-foot-btn.active-green {
+  background: #15803d;
+  border-color: #22c55e;
+  color: #ffffff;
+}
+
+.vm26-foot-btn.active-blue {
+  background: #0284c7;
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+.vm26-foot-telemetry {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: #a3a3a3;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
 }
 
 /* Responsive Breakpoints */
@@ -3055,18 +3104,17 @@ textarea {
   .daw-stage-grid,
   .daw-rack-grid,
   .pr-upper-dock,
-  .vmix-monitors-row,
-  .vmix-lower-dock {
+  .vm26-top-bay,
+  .vm26-middle-area {
     grid-template-columns: 1fr;
   }
-  .daw-waveform-pane {
+  .daw-waveform-pane,
+  .vm26-inputs-pane {
     border-right: none;
-    border-bottom: 1px solid #24314a;
+    border-bottom: 1px solid #2c2c2c;
   }
-  .vmix-transition-column {
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: center;
+  .vm26-master-meter {
+    display: none;
   }
 }
 
@@ -3083,9 +3131,7 @@ textarea {
   .eq-console-grid {
     grid-template-columns: repeat(3, 1fr);
   }
-  .vmix-mixer-panel {
-    grid-template-columns: repeat(2, 1fr);
-  }
 }
+
 
 
