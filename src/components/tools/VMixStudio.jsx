@@ -2,7 +2,7 @@ import { useState, useRef, useEffect, useCallback } from 'react';
 import {
   Plus, Upload, Camera, MonitorPlay, Film, Music,
   Volume2, VolumeX, Play, Pause, RotateCcw, Repeat, X,
-  Maximize2, Circle, Square, Radio, FolderPlus, Zap,
+  Maximize2, Circle, Square, Radio, FolderPlus,
   Rewind, FastForward
 } from 'lucide-react';
 
@@ -1073,6 +1073,78 @@ export function VMixStudio({ onNotify }) {
   const pgmObj = inputs.find((i) => i.id === programId);
   const pvwObj = inputs.find((i) => i.id === previewId);
 
+  // Sleek Seekbar & basic video controls docked exclusively at bottom of PREVIEW & OUTPUT (LIVE) monitors
+  const renderMonitorSeekbar = (inpObj) => {
+    const isPlayable = Boolean(inpObj && (inpObj.kind === 'video' || inpObj.kind === 'audio'));
+    const tInfo = (inpObj && mediaTimes[inpObj.id]) || { current: 0, duration: 0 };
+
+    return (
+      <div className={`vm26-mon-seekbar ${!isPlayable ? 'idle' : ''}`}>
+        <div className="vm26-mon-seek-btns">
+          <button
+            type="button"
+            className={`vm26-fbtn icon ${isPlayable && inpObj.playing ? 'active' : ''}`}
+            disabled={!isPlayable}
+            title={inpObj?.playing ? 'Tạm dừng' : 'Phát'}
+            onClick={() => isPlayable && toggleInputPlay(inpObj.id)}
+          >
+            {isPlayable && inpObj.playing ? <Pause size={11} /> : <Play size={11} />}
+          </button>
+          <button
+            type="button"
+            className="vm26-fbtn icon"
+            disabled={!isPlayable}
+            title="Lùi 5 giây"
+            onClick={() => isPlayable && skipInputMedia(inpObj.id, -5)}
+          >
+            <Rewind size={11} />
+          </button>
+          <button
+            type="button"
+            className="vm26-fbtn icon"
+            disabled={!isPlayable}
+            title="Tiến 5 giây"
+            onClick={() => isPlayable && skipInputMedia(inpObj.id, 5)}
+          >
+            <FastForward size={11} />
+          </button>
+          <button
+            type="button"
+            className="vm26-fbtn icon"
+            disabled={!isPlayable}
+            title="Về đầu (00:00)"
+            onClick={() => isPlayable && restartInputMedia(inpObj.id)}
+          >
+            <RotateCcw size={11} />
+          </button>
+          <button
+            type="button"
+            className={`vm26-fbtn icon ${isPlayable && inpObj.loop ? 'active' : ''}`}
+            disabled={!isPlayable}
+            title="Lặp lại (Loop)"
+            onClick={() => isPlayable && toggleInputLoop(inpObj.id)}
+          >
+            <Repeat size={11} />
+          </button>
+        </div>
+
+        <span className="vm26-time-mini">{formatMediaTime(tInfo.current)}</span>
+        <input
+          type="range"
+          min="0"
+          max={tInfo.duration || 1}
+          step="0.1"
+          disabled={!isPlayable}
+          value={isPlayable ? Math.min(tInfo.current, tInfo.duration || 1) : 0}
+          onChange={(e) => isPlayable && seekInputMedia(inpObj.id, e.target.value)}
+          className="vm26-seek-input"
+          aria-label="Thanh tua video"
+        />
+        <span className="vm26-time-mini">{formatMediaTime(tInfo.duration)}</span>
+      </div>
+    );
+  };
+
   return (
     <div
       className={`vm26-shell ${isDraggingGlobal ? 'dragging-over' : ''}`}
@@ -1111,7 +1183,7 @@ export function VMixStudio({ onNotify }) {
 
       {/* 1. VMIX 26 TOP MONITOR BAY */}
       <div className="vm26-top-bay">
-        {/* PREVIEW MONITOR (GREEN) */}
+        {/* PREVIEW MONITOR (GREEN) + BOTTOM SEEKBAR */}
         <div className="vm26-monitor-box">
           <div className="vm26-mon-bar pvw">
             <span className="vm26-mon-num">{pvwObj?.num || 2}</span>
@@ -1126,13 +1198,22 @@ export function VMixStudio({ onNotify }) {
               className="vm26-canvas"
             />
           </div>
+          {renderMonitorSeekbar(pvwObj)}
         </div>
 
-        {/* CENTER VMIX 26 TRANSITION COLUMN */}
+        {/* CENTER VMIX 26 TRANSITION COLUMN (Single Quick Play right above Fade!) */}
         <div className="vm26-trans-bay">
           <div className="vm26-trans-btns">
             <button type="button" className="vm26-tbtn cut" onClick={handleCut}>
               Cut
+            </button>
+            <button
+              type="button"
+              className="vm26-tbtn quickplay"
+              title="Quick Play: Đưa nguồn đang ở Preview lên Live & phát ngay lập tức"
+              onClick={() => handleQuickPlay(previewId)}
+            >
+              Quick Play
             </button>
             <button type="button" className="vm26-tbtn" onClick={() => runAutoTransition('fade')}>
               Fade
@@ -1184,7 +1265,7 @@ export function VMixStudio({ onNotify }) {
           </div>
         </div>
 
-        {/* PROGRAM / OUTPUT MONITOR (ORANGE-RED) */}
+        {/* PROGRAM / OUTPUT (LIVE) MONITOR (ORANGE-RED) + BOTTOM SEEKBAR */}
         <div className="vm26-monitor-box">
           <div className="vm26-mon-bar pgm">
             <span className="vm26-mon-num">{pgmObj?.num || 1}</span>
@@ -1201,6 +1282,7 @@ export function VMixStudio({ onNotify }) {
               className="vm26-canvas"
             />
           </div>
+          {renderMonitorSeekbar(pgmObj)}
         </div>
 
         {/* FAR RIGHT: MASTER OUTPUT VU METER */}
@@ -1217,13 +1299,13 @@ export function VMixStudio({ onNotify }) {
         </div>
       </div>
 
-      {/* 2. MIDDLE AREA: INPUTS RACK (LEFT) + AUDIO MIXER & MEDIA TRANSPORT (RIGHT) */}
+      {/* 2. MIDDLE AREA: INPUTS RACK (LEFT) + CLEAN AUDIO MIXER (RIGHT) */}
       <div className="vm26-middle-area">
         {/* LEFT: INPUTS RACK */}
         <div className="vm26-inputs-pane">
           <div className="vm26-pane-header">
             <span>
-              <strong>All Inputs ({inputs.length})</strong> — Kéo thả Ảnh / Video / Âm thanh vào ô trống (video nạp vào sẽ tạm dừng sẵn khung hình đầu)
+              <strong>All Inputs ({inputs.length})</strong> — Kéo thả Ảnh / Video / Âm thanh vào ô trống (video nạp vào tự tạm dừng)
             </span>
             <button
               type="button"
@@ -1243,7 +1325,6 @@ export function VMixStudio({ onNotify }) {
               const isPvw = inp.id === previewId;
               const isDragOver = dragOverSlotId === inp.id;
               const isPlayable = inp.kind === 'video' || inp.kind === 'audio';
-              const tInfo = mediaTimes[inp.id] || { current: 0, duration: 0 };
 
               return (
                 <div
@@ -1335,36 +1416,9 @@ export function VMixStudio({ onNotify }) {
                     )}
                   </div>
 
-                  {/* Compact Seekbar directly on Video/Audio Input Tile */}
-                  {isPlayable && (
-                    <div className="vm26-tile-seekbar">
-                      <span className="vm26-time-mini">{formatMediaTime(tInfo.current)}</span>
-                      <input
-                        type="range"
-                        min="0"
-                        max={tInfo.duration || 1}
-                        step="0.1"
-                        value={Math.min(tInfo.current, tInfo.duration || 1)}
-                        onChange={(e) => seekInputMedia(inp.id, e.target.value)}
-                        className="vm26-seek-input"
-                        aria-label={`Tua ${inp.name}`}
-                      />
-                      <span className="vm26-time-mini">{formatMediaTime(tInfo.duration)}</span>
-                    </div>
-                  )}
-
-                  {/* Bottom Input Strip: Quick Play + Cut + Play/Pause/Loop + Overlays 1 2 3 4 */}
+                  {/* Clean Compact Tile Footer: Cut + Play/Loop/Mute + Overlays 1 2 3 4 */}
                   <div className="vm26-tile-footer">
                     <div className="vm26-tile-ctrls">
-                      <button
-                        type="button"
-                        className="vm26-fbtn quickplay"
-                        title="Quick Play (vMix): Chuyển thẳng lên Output & bắt đầu phát ngay"
-                        onClick={() => handleQuickPlay(inp.id)}
-                      >
-                        <Zap size={10} /> Quick Play
-                      </button>
-
                       <button
                         type="button"
                         className="vm26-fbtn"
@@ -1386,19 +1440,19 @@ export function VMixStudio({ onNotify }) {
                           </button>
                           <button
                             type="button"
-                            className="vm26-fbtn icon"
-                            title="Phát lại từ đầu"
-                            onClick={() => restartInputMedia(inp.id)}
-                          >
-                            <RotateCcw size={11} />
-                          </button>
-                          <button
-                            type="button"
                             className={`vm26-fbtn icon ${inp.loop ? 'active' : ''}`}
                             title="Lặp lại (Loop)"
                             onClick={() => toggleInputLoop(inp.id)}
                           >
                             <Repeat size={11} />
+                          </button>
+                          <button
+                            type="button"
+                            className={`vm26-fbtn icon ${inp.muted ? 'muted' : ''}`}
+                            title="Tắt / Bật tiếng Input"
+                            onClick={() => toggleInputMute(inp.id)}
+                          >
+                            {inp.muted ? <VolumeX size={11} /> : <Volume2 size={11} />}
                           </button>
                         </>
                       )}
@@ -1432,10 +1486,10 @@ export function VMixStudio({ onNotify }) {
           </div>
         </div>
 
-        {/* RIGHT: VMIX 26 AUDIO MIXER + MEDIA SEEKBAR & VIDEO TRANSPORT CONTROLS */}
+        {/* RIGHT: CLEAN VMIX 26 AUDIO MIXER */}
         <div className="vm26-mixer-pane">
           <div className="vm26-pane-header">
-            <strong>Audio Mixer & Điều Khiển Media</strong>
+            <strong>Audio Mixer</strong>
             <span className="mono-text">{masterMuted ? 'MUTED' : `${masterVol}%`}</span>
           </div>
 
@@ -1462,12 +1516,9 @@ export function VMixStudio({ onNotify }) {
               />
             </div>
 
-            {/* Individual Inputs: Volume + Mute + Seekbar + Basic Video Transport Controls */}
+            {/* Individual Inputs Audio Strips */}
             {inputs.map((inp) => {
-              const isPlayable = inp.kind === 'video' || inp.kind === 'audio';
-              const tInfo = mediaTimes[inp.id] || { current: 0, duration: 0 };
               const isLive = inp.id === programId;
-
               return (
                 <div key={`mix-${inp.id}`} className={`vm26-mix-row ${isLive ? 'live-bus' : ''}`}>
                   <div className="vm26-mix-top">
@@ -1487,9 +1538,7 @@ export function VMixStudio({ onNotify }) {
                     </div>
                   </div>
 
-                  {/* Audio Volume Fader */}
                   <div className="vm26-mix-vol-row">
-                    <span className="vm26-mix-sub">Vol</span>
                     <input
                       type="range"
                       min="0"
@@ -1500,77 +1549,6 @@ export function VMixStudio({ onNotify }) {
                     />
                     <span className="vm26-mix-pct">{inp.volume}%</span>
                   </div>
-
-                  {/* Video / Audio Seekbar & Basic Playback Controls right in the Audio panel! */}
-                  {isPlayable && (
-                    <div className="vm26-mix-media-deck">
-                      <div className="vm26-mix-seek-row">
-                        <span className="vm26-time-mini">{formatMediaTime(tInfo.current)}</span>
-                        <input
-                          type="range"
-                          min="0"
-                          max={tInfo.duration || 1}
-                          step="0.1"
-                          value={Math.min(tInfo.current, tInfo.duration || 1)}
-                          onChange={(e) => seekInputMedia(inp.id, e.target.value)}
-                          className="vm26-seek-input"
-                          aria-label={`Seekbar ${inp.name}`}
-                        />
-                        <span className="vm26-time-mini">{formatMediaTime(tInfo.duration)}</span>
-                      </div>
-
-                      <div className="vm26-mix-transport">
-                        <button
-                          type="button"
-                          className="vm26-fbtn quickplay"
-                          title="Quick Play: Đưa lên Output & phát ngay"
-                          onClick={() => handleQuickPlay(inp.id)}
-                        >
-                          <Zap size={10} /> Quick Play
-                        </button>
-                        <button
-                          type="button"
-                          className={`vm26-fbtn icon ${inp.playing ? 'active' : ''}`}
-                          title={inp.playing ? 'Tạm dừng' : 'Phát'}
-                          onClick={() => toggleInputPlay(inp.id)}
-                        >
-                          {inp.playing ? <Pause size={11} /> : <Play size={11} />}
-                        </button>
-                        <button
-                          type="button"
-                          className="vm26-fbtn icon"
-                          title="Lùi 5 giây"
-                          onClick={() => skipInputMedia(inp.id, -5)}
-                        >
-                          <Rewind size={11} />
-                        </button>
-                        <button
-                          type="button"
-                          className="vm26-fbtn icon"
-                          title="Tiến 5 giây"
-                          onClick={() => skipInputMedia(inp.id, 5)}
-                        >
-                          <FastForward size={11} />
-                        </button>
-                        <button
-                          type="button"
-                          className="vm26-fbtn icon"
-                          title="Về đầu (00:00)"
-                          onClick={() => restartInputMedia(inp.id)}
-                        >
-                          <RotateCcw size={11} />
-                        </button>
-                        <button
-                          type="button"
-                          className={`vm26-fbtn icon ${inp.loop ? 'active' : ''}`}
-                          title="Lặp lại (Loop)"
-                          onClick={() => toggleInputLoop(inp.id)}
-                        >
-                          <Repeat size={11} />
-                        </button>
-                      </div>
-                    </div>
-                  )}
                 </div>
               );
             })}

@@ -2540,6 +2540,27 @@ textarea {
   background: #000000;
 }
 
+/* Sleek Seekbar & Basic Video Controls docked at bottom of PREVIEW & OUTPUT (LIVE) Monitors */
+.vm26-mon-seekbar {
+  background: #141414;
+  border-top: 1px solid #2b2b2b;
+  padding: 0.28rem 0.45rem;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 30px;
+}
+
+.vm26-mon-seekbar.idle {
+  opacity: 0.42;
+}
+
+.vm26-mon-seek-btns {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
 /* Center Transition Column + Vertical T-Bar */
 .vm26-trans-bay {
   background: #1c1c1c;
@@ -2576,6 +2597,17 @@ textarea {
 .vm26-tbtn.cut {
   background: #334155;
   border-color: #475569;
+}
+
+.vm26-tbtn.quickplay {
+  background: #0369a1;
+  border-color: #0284c7;
+  color: #ffffff;
+}
+
+.vm26-tbtn.quickplay:hover {
+  background: #0284c7;
+  border-color: #38bdf8;
 }
 
 .vm26-tbtn.ftb {
@@ -2685,12 +2717,12 @@ textarea {
   color: #9ca3af;
 }
 
-/* 2. MIDDLE AREA: Inputs Grid + Right Audio Mixer & Media Controls */
+/* 2. MIDDLE AREA: Inputs Grid + Right Audio Mixer */
 .vm26-middle-area {
   display: grid;
-  grid-template-columns: 1fr 315px;
+  grid-template-columns: 1fr 245px;
   background: #141414;
-  min-height: 310px;
+  min-height: 295px;
 }
 
 .vm26-inputs-pane {
