@@ -1,152 +1,438 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import {
-  Film, Upload, Play, Pause, RotateCw, FlipHorizontal, FlipVertical,
-  Type, Eraser, Camera, Download, Sparkles, Volume2, Gauge, Scissors, RefreshCw
+  Film, Upload, Play, Pause, SkipBack, SkipForward, RotateCw,
+  FlipHorizontal, FlipVertical, Type, Camera, Download, Volume2,
+  Scissors, MousePointer2, Trash2, Eye, EyeOff, VolumeX, Sliders,
+  Sparkles, Grid, Plus, RefreshCw, Layers, FolderOpen
 } from 'lucide-react';
+
+function formatSMPTE(sec, fps = 30) {
+  const s = Math.max(0, sec);
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = Math.floor(s % 60);
+  const frames = Math.floor((s - Math.floor(s)) * fps);
+  return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}:${String(frames).padStart(2, '0')}`;
+}
+
+const COLOR_PRESETS = {
+  standard: { label: 'Standard', brightness: 100, contrast: 100, saturate: 100, hue: 0, vignette: 0 },
+  cinematic: { label: 'Teal & Orange', brightness: 98, contrast: 122, saturate: 118, hue: -8, vignette: 35 },
+  noir: { label: 'Noir B&W', brightness: 104, contrast: 140, saturate: 0, hue: 0, vignette: 45 },
+  vintage: { label: 'Warm Film', brightness: 105, contrast: 95, saturate: 85, hue: 14, vignette: 28 },
+  vivid: { label: 'Vivid HDR', brightness: 104, contrast: 118, saturate: 145, hue: 0, vignette: 10 }
+};
 
 export function VideoStudio({ tool, onNotify }) {
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
+  const timelineRef = useRef(null);
   const animRef = useRef(null);
+  const lastFrameTsRef = useRef(performance.now());
 
+  // Media Source
   const [videoSrc, setVideoSrc] = useState('');
-  const [videoName, setVideoName] = useState('demo-canvas-animation.mp4');
+  const [videoName, setVideoName] = useState('Sequence_01_Main.mp4');
   const [isDemoMode, setIsDemoMode] = useState(true);
-  const [isPlaying, setIsPlaying] = useState(false);
 
-  // Video transformation parameters
-  const [rotation, setRotation] = useState(0); // 0, 90, 180, 270
-  const [flipH, setFlipH] = useState(false);
-  const [flipV, setFlipV] = useState(false);
-  const [speed, setSpeed] = useState(1);
-  const [volume, setVolume] = useState(100);
-  const [overlayText, setOverlayText] = useState('DNU 123Tools Studio');
-  const [textColor, setTextColor] = useState('#ffffff');
-  const [textSize, setTextSize] = useState(32);
-  const [showDelogo, setShowDelogo] = useState(tool?.mode === 'delogo');
-  const [delogoBox, setDelogoBox] = useState({ x: 40, y: 40, w: 140, h: 55 });
-  const [cropRatio, setCropRatio] = useState('original');
-  const [trimStart, setTrimStart] = useState(0);
-  const [trimEnd, setTrimEnd] = useState(15);
-  const [duration, setDuration] = useState(15);
-  const [currentTime, setCurrentTime] = useState(0);
+  // Premiere Workspace Tabs & Tools
+  const [leftTab, setLeftTab] = useState(
+    tool?.mode === 'text' ? 'graphics' : 'effects'
+  ); // 'effects' | 'color' | 'graphics' | 'bin'
+  const [activeTool, setActiveTool] = useState(tool?.mode === 'trim' ? 'razor' : 'select'); // 'select' (V) | 'razor' (C)
+  const [aspectRatio, setAspectRatio] = useState('16:9');
+  const [showSafeMargins, setShowSafeMargins] = useState(false);
+
+  // Sequence Playback & Timeline State
+  const [seqDuration, setSeqDuration] = useState(16);
+  const [playhead, setPlayhead] = useState(2.4);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [workIn, setWorkIn] = useState(0);
+  const [workOut, setWorkOut] = useState(16);
+  const [timelineZoom, setTimelineZoom] = useState(1);
+  const [isScrubbing, setIsScrubbing] = useState(false);
+
+  // Multi-track visibility / mute
+  const [trackV2Visible, setTrackV2Visible] = useState(true);
+  const [trackV1Visible, setTrackV1Visible] = useState(true);
+  const [trackA1Muted, setTrackA1Muted] = useState(false);
+
+  // Multi-track Clips on Timeline
+  const [v1Clips, setV1Clips] = useState([
+    { id: 'v1-c1', name: 'Sequence_01_Main.mp4', start: 0, end: 10, color: '#2563eb' },
+    { id: 'v1-c2', name: 'B-Roll_Studio_Outro.mp4', start: 10, end: 16, color: '#3b82f6' }
+  ]);
+  const [v2Clips, setV2Clips] = useState([
+    { id: 'v2-t1', name: 'Title: DNU Premiere Studio', start: 1.0, end: 12.0, text: 'DNU 123Tools • Premiere NLE' }
+  ]);
+  const [selectedClipId, setSelectedClipId] = useState('v1-c1');
+
+  // Effect Controls (Motion, Speed, Volume, Delogo Mask)
+  const [motion, setMotion] = useState({
+    posX: 0,
+    posY: 0,
+    scale: 100,
+    rotation: tool?.mode === 'rotate' ? 90 : 0,
+    flipH: tool?.mode === 'flip',
+    flipV: false,
+    opacity: 100
+  });
+  const [speed, setSpeed] = useState(tool?.mode === 'speed' ? 1.5 : 1);
+  const [volume, setVolume] = useState(tool?.mode === 'volume' ? 150 : 100);
+  const [delogo, setDelogo] = useState({
+    enabled: tool?.mode === 'delogo',
+    x: 42,
+    y: 36,
+    w: 150,
+    h: 52
+  });
+
+  // Lumetri Color Grading
+  const [colorGrade, setColorGrade] = useState(COLOR_PRESETS.standard);
+
+  // Essential Graphics (V2 Title styling)
+  const [gfxStyle, setGfxStyle] = useState({
+    text: 'DNU 123Tools • Premiere NLE',
+    color: '#ffffff',
+    size: 30,
+    posY: 82, // % from top
+    bgPill: true
+  });
+
   const [snapshotUrl, setSnapshotUrl] = useState('');
   const [isExporting, setIsExporting] = useState(false);
+  const [vuLevel, setVuLevel] = useState({ l: 12, r: 10 });
 
+  // Sync mode switches from top catalog dropdown
   useEffect(() => {
-    if (tool?.mode === 'rotate') setRotation(90);
-    if (tool?.mode === 'flip') setFlipH(true);
+    if (tool?.mode === 'rotate') setMotion((m) => ({ ...m, rotation: 90 }));
+    if (tool?.mode === 'flip') setMotion((m) => ({ ...m, flipH: true }));
     if (tool?.mode === 'speed') setSpeed(1.5);
-    if (tool?.mode === 'volume') setVolume(150);
-    if (tool?.mode === 'delogo') setShowDelogo(true);
+    if (tool?.mode === 'delogo') setDelogo((d) => ({ ...d, enabled: true }));
+    if (tool?.mode === 'text') setLeftTab('graphics');
+    if (tool?.mode === 'trim') setActiveTool('razor');
   }, [tool?.mode]);
 
-  // Render loop for Canvas preview (supports both uploaded video and interactive procedural demo video)
+  // Keyboard shortcuts like Premiere Pro (Space = Play/Pause, V = Select, C = Razor, I/O = Mark In/Out)
   useEffect(() => {
-    let t = 0;
+    const onKeyDown = (e) => {
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        setIsPlaying((p) => !p);
+      } else if (e.key.toLowerCase() === 'v') {
+        setActiveTool('select');
+      } else if (e.key.toLowerCase() === 'c') {
+        setActiveTool('razor');
+      } else if (e.key.toLowerCase() === 'i') {
+        setWorkIn(Number(playhead.toFixed(2)));
+        onNotify?.(`Đã đánh dấu Mark In tại ${formatSMPTE(playhead)}`);
+      } else if (e.key.toLowerCase() === 'o') {
+        setWorkOut(Number(playhead.toFixed(2)));
+        onNotify?.(`Đã đánh dấu Mark Out tại ${formatSMPTE(playhead)}`);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [playhead, onNotify]);
+
+  // Sync HTML5 video element play/pause & seek
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v || isDemoMode) return;
+    v.playbackRate = speed;
+    v.muted = trackA1Muted;
+    v.volume = Math.min(1, volume / 100);
+    if (isPlaying) {
+      v.play().catch(() => {});
+    } else {
+      v.pause();
+    }
+  }, [isPlaying, isDemoMode, speed, volume, trackA1Muted]);
+
+  // Main Program Monitor Canvas Render Loop
+  useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
 
-    const render = () => {
+    const renderFrame = (now) => {
+      const dt = Math.min(0.1, (now - lastFrameTsRef.current) / 1000);
+      lastFrameTsRef.current = now;
+
+      if (isPlaying) {
+        setPlayhead((prev) => {
+          const next = prev + dt * speed;
+          if (next >= workOut) {
+            if (videoRef.current && !isDemoMode) {
+              videoRef.current.currentTime = workIn;
+            }
+            return workIn;
+          }
+          return next;
+        });
+
+        // Smooth live audio meter animation when playing & unmuted
+        if (!trackA1Muted && volume > 0) {
+          const vFactor = Math.min(1.4, volume / 100);
+          setVuLevel({
+            l: Math.min(98, Math.round((45 + Math.sin(now * 0.015) * 28 + Math.random() * 14) * vFactor)),
+            r: Math.min(98, Math.round((42 + Math.cos(now * 0.017) * 26 + Math.random() * 14) * vFactor))
+          });
+        } else {
+          setVuLevel({ l: 2, r: 2 });
+        }
+      }
+
+      const dims = {
+        '16:9': { w: 720, h: 405 },
+        '9:16': { w: 320, h: 568 },
+        '1:1': { w: 460, h: 460 },
+        '4:3': { w: 600, h: 450 }
+      }[aspectRatio];
+
+      if (canvas.width !== dims.w || canvas.height !== dims.h) {
+        canvas.width = dims.w;
+        canvas.height = dims.h;
+      }
+
       const w = canvas.width;
       const h = canvas.height;
+
       ctx.save();
-      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = '#07090e';
+      ctx.fillRect(0, 0, w, h);
 
-      // Move to center for rotation & flip
-      ctx.translate(w / 2, h / 2);
-      ctx.rotate((rotation * Math.PI) / 180);
-      ctx.scale(flipH ? -1 : 1, flipV ? -1 : 1);
+      // Check if playhead is over an active V1 clip
+      const activeV1 = v1Clips.find((c) => playhead >= c.start && playhead <= c.end);
 
-      if (!isDemoMode && videoRef.current && videoRef.current.readyState >= 2) {
-        ctx.drawImage(videoRef.current, -w / 2, -h / 2, w, h);
-      } else {
-        // Procedural living studio canvas so user can test all filters immediately without uploading
-        t += 0.02 * speed;
-        const grad = ctx.createLinearGradient(-w / 2, -h / 2, w / 2, h / 2);
-        grad.addColorStop(0, '#0f172a');
-        grad.addColorStop(0.5, '#1e293b');
-        grad.addColorStop(1, '#0369a1');
-        ctx.fillStyle = grad;
-        ctx.fillRect(-w / 2, -h / 2, w, h);
+      if (trackV1Visible && activeV1) {
+        ctx.save();
+        ctx.globalAlpha = motion.opacity / 100;
+        ctx.filter = `brightness(${colorGrade.brightness}%) contrast(${colorGrade.contrast}%) saturate(${colorGrade.saturate}%) hue-rotate(${colorGrade.hue}deg)`;
 
-        // Animated waves
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
-        ctx.lineWidth = 3;
-        for (let i = 0; i < 4; i++) {
-          ctx.beginPath();
-          for (let x = -w / 2; x <= w / 2; x += 15) {
-            const y = Math.sin(x * 0.015 + t + i) * (35 + i * 12);
-            if (x === -w / 2) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
+        ctx.translate(w / 2 + motion.posX, h / 2 + motion.posY);
+        ctx.rotate((motion.rotation * Math.PI) / 180);
+        const sc = motion.scale / 100;
+        ctx.scale((motion.flipH ? -1 : 1) * sc, (motion.flipV ? -1 : 1) * sc);
+
+        if (!isDemoMode && videoRef.current && videoRef.current.readyState >= 2) {
+          ctx.drawImage(videoRef.current, -w / 2, -h / 2, w, h);
+        } else {
+          // Procedural Cinema Studio Demo Scene — changes visual palette between Clip 1 and Clip 2!
+          const isSecondClip = activeV1.id.includes('c2');
+          const grad = ctx.createLinearGradient(-w / 2, -h / 2, w / 2, h / 2);
+          if (isSecondClip) {
+            grad.addColorStop(0, '#0c192c');
+            grad.addColorStop(0.5, '#134e4a');
+            grad.addColorStop(1, '#0284c7');
+          } else {
+            grad.addColorStop(0, '#0f172a');
+            grad.addColorStop(0.55, '#1e293b');
+            grad.addColorStop(1, '#1d4ed8');
           }
-          ctx.stroke();
+          ctx.fillStyle = grad;
+          ctx.fillRect(-w / 2, -h / 2, w, h);
+
+          // Kinetic studio geometry tied accurately to playhead time
+          const t = playhead * 1.6;
+          ctx.strokeStyle = isSecondClip ? 'rgba(45, 212, 191, 0.45)' : 'rgba(56, 189, 248, 0.42)';
+          ctx.lineWidth = 2.5;
+          for (let i = 0; i < 4; i++) {
+            ctx.beginPath();
+            for (let x = -w / 2; x <= w / 2; x += 14) {
+              const y = Math.sin(x * 0.014 + t + i * 0.8) * (32 + i * 11);
+              if (x === -w / 2) ctx.moveTo(x, y);
+              else ctx.lineTo(x, y);
+            }
+            ctx.stroke();
+          }
+
+          // Floating geometric orb
+          const orbX = Math.cos(t * 0.6) * (w * 0.22);
+          const orbY = Math.sin(t * 0.9) * (h * 0.16);
+          const rad = ctx.createRadialGradient(orbX, orbY, 6, orbX, orbY, 75);
+          rad.addColorStop(0, 'rgba(56, 189, 248, 0.65)');
+          rad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+          ctx.fillStyle = rad;
+          ctx.beginPath();
+          ctx.arc(orbX, orbY, 75, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Clip ID watermark inside demo footage (top-left)
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.68)';
+          ctx.fillRect(-w / 2 + 20, -h / 2 + 18, 210, 32);
+          ctx.fillStyle = '#38bdf8';
+          ctx.font = '600 12px "JetBrains Mono", monospace';
+          ctx.textAlign = 'left';
+          ctx.fillText(`CLIP: ${activeV1.name}`, -w / 2 + 30, -h / 2 + 38);
         }
 
-        // Animated timecode badge
-        ctx.fillStyle = 'rgba(255,255,255,0.14)';
-        ctx.fillRect(-w / 2 + 24, -h / 2 + 24, 150, 44);
-        ctx.fillStyle = '#38bdf8';
-        ctx.font = '600 15px "JetBrains Mono", monospace';
-        ctx.fillText(`REC • ${(t % 60).toFixed(1)}s`, -w / 2 + 40, -h / 2 + 51);
-      }
+        // Delogo Mask Box
+        if (delogo.enabled) {
+          const bx = -w / 2 + delogo.x;
+          const by = -h / 2 + delogo.y;
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+          ctx.fillRect(bx, by, delogo.w, delogo.h);
+          ctx.strokeStyle = '#38bdf8';
+          ctx.setLineDash([4, 4]);
+          ctx.strokeRect(bx, by, delogo.w, delogo.h);
+          ctx.setLineDash([]);
+        }
 
-      // Delogo blur box
-      if (showDelogo) {
-        const bx = -w / 2 + delogoBox.x;
-        const by = -h / 2 + delogoBox.y;
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
-        ctx.fillRect(bx, by, delogoBox.w, delogoBox.h);
-        ctx.strokeStyle = '#38bdf8';
-        ctx.setLineDash([4, 4]);
-        ctx.strokeRect(bx, by, delogoBox.w, delogoBox.h);
-        ctx.setLineDash([]);
-      }
+        ctx.restore();
 
-      // Overlay text
-      if (overlayText.trim()) {
-        ctx.font = `700 ${textSize}px "Be Vietnam Pro", sans-serif`;
+        // Lumetri Vignette overlay
+        if (colorGrade.vignette > 0) {
+          const vig = ctx.createRadialGradient(w / 2, h / 2, w * 0.22, w / 2, h / 2, w * 0.72);
+          vig.addColorStop(0, 'rgba(0,0,0,0)');
+          vig.addColorStop(1, `rgba(0,0,0,${colorGrade.vignette / 100})`);
+          ctx.fillStyle = vig;
+          ctx.fillRect(0, 0, w, h);
+        }
+      } else {
+        // Offline / Empty gap on Timeline
+        ctx.fillStyle = '#475569';
+        ctx.font = '600 13px "JetBrains Mono", monospace';
         ctx.textAlign = 'center';
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
-        ctx.fillText(overlayText, 2, h / 2 - 48);
-        ctx.fillStyle = textColor;
-        ctx.fillText(overlayText, 0, h / 2 - 50);
+        ctx.fillText('MEDIA OFFLINE / EMPTY TIMELINE GAP', w / 2, h / 2);
+      }
+
+      // Track V2 Essential Graphics Overlay
+      const activeV2 = v2Clips.find((c) => playhead >= c.start && playhead <= c.end);
+      if (trackV2Visible && activeV2 && gfxStyle.text.trim()) {
+        ctx.save();
+        ctx.font = `700 ${gfxStyle.size}px "Be Vietnam Pro", sans-serif`;
+        ctx.textAlign = 'center';
+        const ty = (gfxStyle.posY / 100) * h;
+        const textW = ctx.measureText(gfxStyle.text).width;
+
+        if (gfxStyle.bgPill) {
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+          ctx.fillRect(w / 2 - textW / 2 - 18, ty - gfxStyle.size + 2, textW + 36, gfxStyle.size + 14);
+        }
+        ctx.fillStyle = gfxStyle.color;
+        ctx.fillText(gfxStyle.text, w / 2, ty);
+        ctx.restore();
+      }
+
+      // Broadcast Title / Action Safe Margins Overlay (Premiere Pro style)
+      if (showSafeMargins) {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
+        ctx.lineWidth = 1;
+        // 90% Action Safe
+        ctx.strokeRect(w * 0.05, h * 0.05, w * 0.9, h * 0.9);
+        // 80% Title Safe
+        ctx.strokeRect(w * 0.1, h * 0.1, w * 0.8, h * 0.8);
+        // Center Crosshair
+        ctx.beginPath();
+        ctx.moveTo(w / 2 - 12, h / 2);
+        ctx.lineTo(w / 2 + 12, h / 2);
+        ctx.moveTo(w / 2, h / 2 - 12);
+        ctx.lineTo(w / 2, h / 2 + 12);
+        ctx.stroke();
       }
 
       ctx.restore();
-      animRef.current = requestAnimationFrame(render);
+      animRef.current = requestAnimationFrame(renderFrame);
     };
 
-    animRef.current = requestAnimationFrame(render);
+    animRef.current = requestAnimationFrame(renderFrame);
     return () => cancelAnimationFrame(animRef.current);
-  }, [isDemoMode, rotation, flipH, flipV, speed, overlayText, textColor, textSize, showDelogo, delogoBox]);
+  }, [
+    isPlaying, isDemoMode, playhead, speed, workIn, workOut, aspectRatio,
+    trackV1Visible, trackV2Visible, trackA1Muted, volume, v1Clips, v2Clips,
+    motion, delogo, colorGrade, gfxStyle, showSafeMargins
+  ]);
 
-  const handleFileUpload = (e) => {
+  const handleUploadVideo = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const url = URL.createObjectURL(file);
     setVideoSrc(url);
     setVideoName(file.name);
     setIsDemoMode(false);
-    onNotify?.(`Đã tải video "${file.name}" vào trình chỉnh sửa!`);
+    setPlayhead(0);
+    onNotify?.(`Đã nhập media "${file.name}" vào Project Bin & Timeline V1!`);
   };
 
-  const togglePlay = () => {
-    if (isDemoMode) {
-      setIsPlaying(!isPlaying);
-      return;
+  // Timeline Scrubbing & Razor Tool Slicing
+  const getTimeFromTimelineClick = (e) => {
+    const el = timelineRef.current;
+    if (!el) return playhead;
+    const rect = el.getBoundingClientRect();
+    const relX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+    return Number(((relX / rect.width) * seqDuration).toFixed(2));
+  };
+
+  const handleRulerMouseDown = (e) => {
+    setIsScrubbing(true);
+    const t = getTimeFromTimelineClick(e);
+    setPlayhead(t);
+    if (videoRef.current && !isDemoMode) {
+      videoRef.current.currentTime = t;
     }
-    const v = videoRef.current;
-    if (!v) return;
-    if (v.paused) {
-      v.playbackRate = speed;
-      v.play();
-      setIsPlaying(true);
-    } else {
-      v.pause();
-      setIsPlaying(false);
+  };
+
+  const handleRulerMouseMove = (e) => {
+    if (!isScrubbing) return;
+    const t = getTimeFromTimelineClick(e);
+    setPlayhead(t);
+    if (videoRef.current && !isDemoMode) {
+      videoRef.current.currentTime = t;
     }
+  };
+
+  // Razor Cut (C) or Select (V) on a Timeline Clip
+  const handleClipClick = (e, track, clip) => {
+    e.stopPropagation();
+    const clickTime = getTimeFromTimelineClick(e);
+    setSelectedClipId(clip.id);
+
+    if (activeTool === 'razor') {
+      // Split clip at clickTime if away from edges
+      if (clickTime <= clip.start + 0.3 || clickTime >= clip.end - 0.3) {
+        onNotify?.('Hãy bấm vào giữa thân clip để cắt bằng Dao (Razor Tool C)!');
+        return;
+      }
+      const leftPart = { ...clip, end: clickTime };
+      const rightPart = {
+        ...clip,
+        id: `${clip.id}-cut-${Date.now()}`,
+        start: clickTime
+      };
+      if (track === 'v1') {
+        setV1Clips((prev) =>
+          prev.flatMap((c) => (c.id === clip.id ? [leftPart, rightPart] : [c]))
+        );
+      } else {
+        setV2Clips((prev) =>
+          prev.flatMap((c) => (c.id === clip.id ? [leftPart, rightPart] : [c]))
+        );
+      }
+      onNotify?.(`Đã cắt đôi clip "${clip.name}" tại ${formatSMPTE(clickTime)}!`);
+    }
+  };
+
+  const handleDeleteSelectedClip = () => {
+    if (!selectedClipId) return;
+    setV1Clips((prev) => prev.filter((c) => c.id !== selectedClipId));
+    setV2Clips((prev) => prev.filter((c) => c.id !== selectedClipId));
+    setSelectedClipId(null);
+    onNotify?.('Đã xóa đoạn clip đang chọn khỏi Timeline!');
+  };
+
+  const handleResetTimeline = () => {
+    setV1Clips([
+      { id: 'v1-c1', name: videoName, start: 0, end: 10, color: '#2563eb' },
+      { id: 'v1-c2', name: 'B-Roll_Studio_Outro.mp4', start: 10, end: seqDuration, color: '#3b82f6' }
+    ]);
+    setV2Clips([
+      { id: 'v2-t1', name: 'Title: ' + gfxStyle.text.slice(0, 18), start: 1.0, end: 12.0, text: gfxStyle.text }
+    ]);
+    setWorkIn(0);
+    setWorkOut(seqDuration);
+    onNotify?.('Đã khôi phục Sequence Timeline mặc định!');
   };
 
   const handleTakeSnapshot = () => {
@@ -154,14 +440,15 @@ export function VideoStudio({ tool, onNotify }) {
     if (!canvas) return;
     const dataUrl = canvas.toDataURL('image/png');
     setSnapshotUrl(dataUrl);
-    onNotify?.('Đã trích xuất khung hình video ra ảnh PNG sắc nét!');
+    onNotify?.('Đã xuất khung hình Program Monitor ra ảnh PNG!');
   };
 
-  const handleExportWebm = () => {
+  const handleExportSequence = () => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     setIsExporting(true);
-    onNotify?.('Đang ghi và kết xuất luồng video mới (3 giây)...');
+    setIsPlaying(true);
+    onNotify?.('Adobe Media Encoder (Client): Đang render Sequence sang WebM (3 giây)...');
 
     try {
       const stream = canvas.captureStream(30);
@@ -175,10 +462,10 @@ export function VideoStudio({ tool, onNotify }) {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `dnu-edited-${Date.now()}.webm`;
+        a.download = `dnu-premiere-sequence-${Date.now()}.webm`;
         a.click();
         setIsExporting(false);
-        onNotify?.('Đã xuất file Video WebM thành công!');
+        onNotify?.('Đã render & tải xuống Sequence Video (.WEBM) thành công!');
       };
       recorder.start();
       setTimeout(() => {
@@ -191,268 +478,682 @@ export function VideoStudio({ tool, onNotify }) {
   };
 
   return (
-    <div className="tool-workspace">
-      <div className="video-studio-layout">
-        {/* Left: Canvas Stage */}
-        <div className="studio-panel video-stage-panel">
-          <div className="panel-header-flex">
-            <div>
-              <h3>Khung Xem Trước Thời Gian Thực (Real-time Canvas)</h3>
-              <p>
-                {isDemoMode
-                  ? 'Đang chạy luồng Video Mẫu trực tiếp — Bạn có thể thử nghiệm ngay hoặc tải video từ máy lên'
-                  : `Đang chỉnh sửa: ${videoName}`}
-              </p>
-            </div>
-            <label className="btn-secondary btn-sm cursor-pointer">
-              <Upload size={15} />
-              <span>Tải Video Lên (MP4/WebM)</span>
-              <input type="file" accept="video/*" hidden onChange={handleFileUpload} />
-            </label>
+    <div
+      className="pr-workspace"
+      onMouseUp={() => setIsScrubbing(false)}
+      onMouseLeave={() => setIsScrubbing(false)}
+    >
+      {/* Hidden Source Video Element */}
+      {videoSrc && (
+        <video
+          ref={videoRef}
+          src={videoSrc}
+          className="hidden-source-video"
+          onLoadedMetadata={(e) => {
+            const d = Math.max(4, Math.round(e.currentTarget.duration || 16));
+            setSeqDuration(d);
+            setWorkOut(d);
+            setV1Clips([{ id: 'v1-u1', name: videoName, start: 0, end: d, color: '#2563eb' }]);
+          }}
+          playsInline
+        />
+      )}
+
+      {/* 1. PREMIERE PRO TOP WORKSPACE BAR */}
+      <div className="pr-header-bar">
+        <div className="pr-brand-strip">
+          <span className="pr-app-badge">Pr</span>
+          <span className="pr-seq-name">Sequence 01 • {aspectRatio} • 30fps</span>
+        </div>
+
+        <div className="pr-workspace-tabs">
+          {[
+            { id: 'effects', label: 'Effect Controls' },
+            { id: 'color', label: 'Lumetri Color' },
+            { id: 'graphics', label: 'Essential Graphics' },
+            { id: 'bin', label: 'Project Media' }
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              className={`pr-ws-tab ${leftTab === tab.id ? 'active' : ''}`}
+              onClick={() => setLeftTab(tab.id)}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="pr-header-actions">
+          <label className="pr-btn pr-btn-ghost cursor-pointer">
+            <Upload size={14} />
+            <span>Import Media</span>
+            <input type="file" accept="video/*" hidden onChange={handleUploadVideo} />
+          </label>
+          <button
+            type="button"
+            className="pr-btn pr-btn-primary"
+            onClick={handleExportSequence}
+            disabled={isExporting}
+          >
+            <Download size={14} />
+            <span>{isExporting ? 'Rendering...' : 'Export Media'}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* 2. UPPER SPLIT: LEFT INSPECTOR PANEL + RIGHT PROGRAM MONITOR */}
+      <div className="pr-upper-dock">
+        {/* LEFT DOCK: Effect Controls / Lumetri Color / Graphics / Bin */}
+        <div className="pr-panel pr-left-dock">
+          <div className="pr-panel-tabbar">
+            <span className="pr-panel-title">
+              {leftTab === 'effects' && 'Effect Controls: ' + videoName}
+              {leftTab === 'color' && 'Lumetri Color Grading'}
+              {leftTab === 'graphics' && 'Essential Graphics (Track V2)'}
+              {leftTab === 'bin' && 'Project Bin (Media Pool)'}
+            </span>
           </div>
 
-          <div className={`video-canvas-wrapper ratio-${cropRatio}`}>
-            <canvas ref={canvasRef} width={720} height={405} className="video-stage-canvas" />
-            {videoSrc && (
-              <video
-                ref={videoRef}
-                src={videoSrc}
-                className="hidden-source-video"
-                onLoadedMetadata={(e) => {
-                  setDuration(Math.round(e.currentTarget.duration || 15));
-                  setTrimEnd(Math.round(e.currentTarget.duration || 15));
-                }}
-                onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-                loop
-                playsInline
-              />
+          <div className="pr-panel-body">
+            {leftTab === 'effects' && (
+              <div className="pr-prop-stack">
+                <div className="pr-group-head">Video Effects ▸ Motion</div>
+                <div className="pr-param-row">
+                  <label>Position X / Y</label>
+                  <div className="pr-dual-inputs">
+                    <input
+                      type="range"
+                      min="-240"
+                      max="240"
+                      value={motion.posX}
+                      onChange={(e) => setMotion({ ...motion, posX: Number(e.target.value) })}
+                    />
+                    <span className="pr-val">{motion.posX}</span>
+                    <input
+                      type="range"
+                      min="-180"
+                      max="180"
+                      value={motion.posY}
+                      onChange={(e) => setMotion({ ...motion, posY: Number(e.target.value) })}
+                    />
+                    <span className="pr-val">{motion.posY}</span>
+                  </div>
+                </div>
+
+                <div className="pr-param-row">
+                  <label>Scale (Tỷ lệ)</label>
+                  <div className="pr-slider-val">
+                    <input
+                      type="range"
+                      min="25"
+                      max="200"
+                      value={motion.scale}
+                      onChange={(e) => setMotion({ ...motion, scale: Number(e.target.value) })}
+                    />
+                    <span className="pr-val">{motion.scale}%</span>
+                  </div>
+                </div>
+
+                <div className="pr-param-row">
+                  <label>Rotation (Xoay)</label>
+                  <div className="pr-slider-val">
+                    <input
+                      type="range"
+                      min="0"
+                      max="360"
+                      step="1"
+                      value={motion.rotation}
+                      onChange={(e) => setMotion({ ...motion, rotation: Number(e.target.value) })}
+                    />
+                    <span className="pr-val">{motion.rotation}°</span>
+                  </div>
+                </div>
+
+                <div className="pr-param-row">
+                  <label>Opacity (Độ mờ)</label>
+                  <div className="pr-slider-val">
+                    <input
+                      type="range"
+                      min="0"
+                      max="100"
+                      value={motion.opacity}
+                      onChange={(e) => setMotion({ ...motion, opacity: Number(e.target.value) })}
+                    />
+                    <span className="pr-val">{motion.opacity}%</span>
+                  </div>
+                </div>
+
+                <div className="pr-btn-row">
+                  <button
+                    type="button"
+                    className="pr-btn pr-btn-ghost"
+                    onClick={() => setMotion({ ...motion, rotation: (motion.rotation + 90) % 360 })}
+                  >
+                    <RotateCw size={13} /> +90°
+                  </button>
+                  <button
+                    type="button"
+                    className={`pr-btn pr-btn-ghost ${motion.flipH ? 'active' : ''}`}
+                    onClick={() => setMotion({ ...motion, flipH: !motion.flipH })}
+                  >
+                    <FlipHorizontal size={13} /> Flip H
+                  </button>
+                  <button
+                    type="button"
+                    className={`pr-btn pr-btn-ghost ${motion.flipV ? 'active' : ''}`}
+                    onClick={() => setMotion({ ...motion, flipV: !motion.flipV })}
+                  >
+                    <FlipVertical size={13} /> Flip V
+                  </button>
+                  <button
+                    type="button"
+                    className="pr-btn pr-btn-ghost"
+                    onClick={() =>
+                      setMotion({ posX: 0, posY: 0, scale: 100, rotation: 0, flipH: false, flipV: false, opacity: 100 })
+                    }
+                  >
+                    Reset
+                  </button>
+                </div>
+
+                <div className="pr-group-head mt-2">Time Remapping & Audio</div>
+                <div className="pr-param-row">
+                  <label>Speed / Duration</label>
+                  <div className="pr-slider-val">
+                    <input
+                      type="range"
+                      min="0.25"
+                      max="3"
+                      step="0.25"
+                      value={speed}
+                      onChange={(e) => setSpeed(Number(e.target.value))}
+                    />
+                    <span className="pr-val">{speed}x</span>
+                  </div>
+                </div>
+                <div className="pr-param-row">
+                  <label>Audio Level</label>
+                  <div className="pr-slider-val">
+                    <input
+                      type="range"
+                      min="0"
+                      max="200"
+                      step="5"
+                      value={volume}
+                      onChange={(e) => setVolume(Number(e.target.value))}
+                    />
+                    <span className="pr-val">{volume}%</span>
+                  </div>
+                </div>
+
+                <div className="pr-group-head mt-2">Mask ▸ Remove Logo / Watermark</div>
+                <div className="pr-checkbox-line">
+                  <input
+                    id="pr-chk-delogo"
+                    type="checkbox"
+                    checked={delogo.enabled}
+                    onChange={(e) => setDelogo({ ...delogo, enabled: e.target.checked })}
+                  />
+                  <label htmlFor="pr-chk-delogo">Bật khung che / xóa Logo trên Video</label>
+                </div>
+                {delogo.enabled && (
+                  <div className="pr-dual-inputs mt-1">
+                    <input
+                      type="range"
+                      min="0"
+                      max="550"
+                      value={delogo.x}
+                      onChange={(e) => setDelogo({ ...delogo, x: Number(e.target.value) })}
+                    />
+                    <span className="pr-val">X:{delogo.x}</span>
+                    <input
+                      type="range"
+                      min="0"
+                      max="340"
+                      value={delogo.y}
+                      onChange={(e) => setDelogo({ ...delogo, y: Number(e.target.value) })}
+                    />
+                    <span className="pr-val">Y:{delogo.y}</span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {leftTab === 'color' && (
+              <div className="pr-prop-stack">
+                <div className="pr-group-head">Creative LUT Presets</div>
+                <div className="pr-btn-row">
+                  {Object.entries(COLOR_PRESETS).map(([key, preset]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className="pr-btn pr-btn-ghost"
+                      onClick={() => setColorGrade(preset)}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="pr-group-head mt-2">Basic Correction</div>
+                {[
+                  { key: 'brightness', label: 'Exposure / Brightness', min: 50, max: 160, unit: '%' },
+                  { key: 'contrast', label: 'Contrast', min: 50, max: 180, unit: '%' },
+                  { key: 'saturate', label: 'Saturation', min: 0, max: 200, unit: '%' },
+                  { key: 'hue', label: 'Tint / Hue Shift', min: -90, max: 90, unit: '°' },
+                  { key: 'vignette', label: 'Vignette Amount', min: 0, max: 80, unit: '%' }
+                ].map((ctrl) => (
+                  <div key={ctrl.key} className="pr-param-row">
+                    <label>{ctrl.label}</label>
+                    <div className="pr-slider-val">
+                      <input
+                        type="range"
+                        min={ctrl.min}
+                        max={ctrl.max}
+                        value={colorGrade[ctrl.key]}
+                        onChange={(e) =>
+                          setColorGrade({ ...colorGrade, [ctrl.key]: Number(e.target.value) })
+                        }
+                      />
+                      <span className="pr-val">
+                        {colorGrade[ctrl.key]}
+                        {ctrl.unit}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {leftTab === 'graphics' && (
+              <div className="pr-prop-stack">
+                <div className="pr-group-head">Text Layer (Hiển thị trên Track V2)</div>
+                <div className="pr-field-col">
+                  <label>Nội dung tiêu đề / phụ đề</label>
+                  <input
+                    type="text"
+                    className="pr-text-input"
+                    value={gfxStyle.text}
+                    onChange={(e) => setGfxStyle({ ...gfxStyle, text: e.target.value })}
+                  />
+                </div>
+                <div className="pr-param-row">
+                  <label>Font Size</label>
+                  <div className="pr-slider-val">
+                    <input
+                      type="range"
+                      min="14"
+                      max="58"
+                      value={gfxStyle.size}
+                      onChange={(e) => setGfxStyle({ ...gfxStyle, size: Number(e.target.value) })}
+                    />
+                    <span className="pr-val">{gfxStyle.size}px</span>
+                  </div>
+                </div>
+                <div className="pr-param-row">
+                  <label>Vertical Pos (Y)</label>
+                  <div className="pr-slider-val">
+                    <input
+                      type="range"
+                      min="15"
+                      max="95"
+                      value={gfxStyle.posY}
+                      onChange={(e) => setGfxStyle({ ...gfxStyle, posY: Number(e.target.value) })}
+                    />
+                    <span className="pr-val">{gfxStyle.posY}%</span>
+                  </div>
+                </div>
+                <div className="pr-btn-row">
+                  <label className="pr-color-inline">
+                    <span>Màu chữ:</span>
+                    <input
+                      type="color"
+                      value={gfxStyle.color}
+                      onChange={(e) => setGfxStyle({ ...gfxStyle, color: e.target.value })}
+                    />
+                  </label>
+                  <label className="pr-checkbox-line">
+                    <input
+                      type="checkbox"
+                      checked={gfxStyle.bgPill}
+                      onChange={(e) => setGfxStyle({ ...gfxStyle, bgPill: e.target.checked })}
+                    />
+                    <span>Nền mờ Lower-Third</span>
+                  </label>
+                </div>
+              </div>
+            )}
+
+            {leftTab === 'bin' && (
+              <div className="pr-prop-stack">
+                <div className="pr-group-head">Project Media Bin</div>
+                <label className="pr-dropzone cursor-pointer">
+                  <FolderOpen size={20} />
+                  <span>Nhấn để nhập file Video MP4 / WebM từ máy tính</span>
+                  <input type="file" accept="video/*" hidden onChange={handleUploadVideo} />
+                </label>
+                <div className="pr-bin-list">
+                  <div className="pr-bin-item active">
+                    <Film size={15} />
+                    <div>
+                      <strong>{videoName}</strong>
+                      <span>{seqDuration}s • 30fps • V1/A1 Linked</span>
+                    </div>
+                  </div>
+                  <div className="pr-bin-item">
+                    <Type size={15} />
+                    <div>
+                      <strong>Title_LowerThird.mogrt</strong>
+                      <span>Essential Graphics • Track V2</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
             )}
           </div>
+        </div>
 
-          {/* Timeline & Transport Bar */}
-          <div className="video-transport-bar">
-            <button type="button" className="btn-primary btn-sm" onClick={togglePlay}>
-              {isPlaying ? <Pause size={16} /> : <Play size={16} />}
-              <span>{isPlaying ? 'Tạm dừng' : 'Phát Video'}</span>
-            </button>
+        {/* RIGHT DOCK: PROGRAM MONITOR + AUDIO LEVEL METER */}
+        <div className="pr-panel pr-monitor-dock">
+          <div className="pr-panel-tabbar">
+            <span className="pr-panel-title">Program: Sequence 01</span>
+            <div className="pr-monitor-tools">
+              <select
+                value={aspectRatio}
+                onChange={(e) => setAspectRatio(e.target.value)}
+                className="pr-select-mini"
+                aria-label="Tỷ lệ khung hình"
+              >
+                <option value="16:9">16:9 HD</option>
+                <option value="9:16">9:16 Reels/TikTok</option>
+                <option value="1:1">1:1 Square</option>
+                <option value="4:3">4:3 Classic</option>
+              </select>
+              <button
+                type="button"
+                className={`pr-btn pr-btn-ghost ${showSafeMargins ? 'active' : ''}`}
+                title="Bật/Tắt lưới Safe Margins"
+                onClick={() => setShowSafeMargins(!showSafeMargins)}
+              >
+                <Grid size={13} /> Safe Grid
+              </button>
+            </div>
+          </div>
 
-            <div className="trim-range-display">
-              <Scissors size={15} />
-              <span>
-                Đoạn cắt: <strong>{trimStart}s</strong> → <strong>{trimEnd}s</strong>
-              </span>
+          <div className="pr-monitor-stage-wrap">
+            <div className="pr-canvas-stage">
+              <canvas ref={canvasRef} className="pr-program-canvas" />
             </div>
 
-            <div className="transport-right">
-              <button type="button" className="btn-secondary btn-sm" onClick={handleTakeSnapshot}>
-                <Camera size={15} />
-                <span>Chụp Frame PNG</span>
+            {/* Right-edge Premiere Master Audio Level Meter */}
+            <div className="pr-audio-meter-strip" title="Master Audio Output Level (L/R)">
+              <div className="pr-vu-col">
+                <div className="pr-vu-fill" style={{ height: `${isPlaying ? vuLevel.l : 4}%` }} />
+              </div>
+              <div className="pr-vu-col">
+                <div className="pr-vu-fill" style={{ height: `${isPlaying ? vuLevel.r : 4}%` }} />
+              </div>
+            </div>
+          </div>
+
+          {/* Program Monitor Transport Controls (SMPTE Timecode + Premiere buttons) */}
+          <div className="pr-transport-bar">
+            <span className="pr-timecode-blue">{formatSMPTE(playhead)}</span>
+
+            <div className="pr-transport-btns">
+              <button
+                type="button"
+                className="pr-icon-btn"
+                title="Đánh dấu Mark In (Phím I)"
+                onClick={() => {
+                  setWorkIn(Number(playhead.toFixed(2)));
+                  onNotify?.(`Mark In: ${formatSMPTE(playhead)}`);
+                }}
+              >
+                {'{'}
               </button>
               <button
                 type="button"
-                className="btn-primary btn-sm"
-                onClick={handleExportWebm}
-                disabled={isExporting}
+                className="pr-icon-btn"
+                title="Lùi 1 Frame"
+                onClick={() => setPlayhead((p) => Math.max(0, Number((p - 1 / 30).toFixed(2))))}
               >
-                <Download size={15} />
-                <span>{isExporting ? 'Đang kết xuất...' : 'Xuất Video (WebM)'}</span>
+                <SkipBack size={14} />
+              </button>
+              <button
+                type="button"
+                className="pr-icon-btn play-main"
+                title="Phát / Tạm dừng (Phím Space)"
+                onClick={() => setIsPlaying(!isPlaying)}
+              >
+                {isPlaying ? <Pause size={15} /> : <Play size={15} />}
+              </button>
+              <button
+                type="button"
+                className="pr-icon-btn"
+                title="Tiến 1 Frame"
+                onClick={() => setPlayhead((p) => Math.min(seqDuration, Number((p + 1 / 30).toFixed(2))))}
+              >
+                <SkipForward size={14} />
+              </button>
+              <button
+                type="button"
+                className="pr-icon-btn"
+                title="Đánh dấu Mark Out (Phím O)"
+                onClick={() => {
+                  setWorkOut(Number(playhead.toFixed(2)));
+                  onNotify?.(`Mark Out: ${formatSMPTE(playhead)}`);
+                }}
+              >
+                {'}'}
+              </button>
+              <button
+                type="button"
+                className="pr-icon-btn"
+                title="Export Frame (Chụp ảnh PNG)"
+                onClick={handleTakeSnapshot}
+              >
+                <Camera size={14} />
               </button>
             </div>
+
+            <span className="pr-timecode-muted">{formatSMPTE(seqDuration)}</span>
           </div>
 
           {snapshotUrl && (
-            <div className="snapshot-result-bar">
-              <img src={snapshotUrl} alt="Video Snapshot" className="snapshot-thumb" />
-              <div className="snapshot-meta">
-                <strong>Ảnh chụp khung hình (720×405 PNG)</strong>
-                <span>Đã áp dụng đầy đủ hiệu ứng xoay, lật và chữ chèn trên video</span>
-              </div>
-              <a href={snapshotUrl} download="video-frame-dnu.png" className="btn-secondary btn-sm">
-                <Download size={14} />
-                <span>Tải Ảnh</span>
+            <div className="pr-snapshot-bar">
+              <img src={snapshotUrl} alt="Exported Frame" className="pr-snap-thumb" />
+              <span>Đã trích xuất Frame PNG tại {formatSMPTE(playhead)}</span>
+              <a href={snapshotUrl} download="premiere-frame.png" className="pr-btn pr-btn-primary">
+                <Download size={12} /> Tải PNG
               </a>
             </div>
           )}
         </div>
+      </div>
 
-        {/* Right: Inspector Controls */}
-        <div className="studio-panel video-inspector-panel">
-          <div className="panel-header">
-            <h3>Bảng Điều Khiển & Hiệu Ứng</h3>
-            <p>Mọi thay đổi được áp dụng tức thì lên khung hình</p>
+      {/* 3. LOWER DOCK: MULTI-TRACK NLE TIMELINE (PREMIERE PRO STYLE) */}
+      <div className="pr-panel pr-timeline-dock">
+        <div className="pr-panel-tabbar">
+          <div className="pr-tl-header-left">
+            <span className="pr-panel-title">Timeline: Sequence 01</span>
+            <span className="pr-tl-hint">
+              {activeTool === 'razor'
+                ? '🔪 Đang chọn Razor Tool (C): Bấm trực tiếp lên thanh clip V1/V2 để cắt đôi clip!'
+                : '↖ Selection Tool (V): Kéo trên thanh thước để tua Playhead, hoặc chọn Dao (C) để cắt clip'}
+            </span>
+          </div>
+          <div className="pr-monitor-tools">
+            <button
+              type="button"
+              className="pr-btn pr-btn-ghost"
+              title="Xóa clip đang chọn"
+              onClick={handleDeleteSelectedClip}
+              disabled={!selectedClipId}
+            >
+              <Trash2 size={13} /> Xóa Clip
+            </button>
+            <button type="button" className="pr-btn pr-btn-ghost" onClick={handleResetTimeline}>
+              <RefreshCw size={13} /> Reset Sequence
+            </button>
+          </div>
+        </div>
+
+        <div className="pr-timeline-grid">
+          {/* Left Premiere Vertical Tool Strip */}
+          <div className="pr-tool-palette">
+            <button
+              type="button"
+              className={`pr-tool-btn ${activeTool === 'select' ? 'active' : ''}`}
+              title="Selection Tool (V)"
+              onClick={() => setActiveTool('select')}
+            >
+              <MousePointer2 size={15} />
+              <span>V</span>
+            </button>
+            <button
+              type="button"
+              className={`pr-tool-btn ${activeTool === 'razor' ? 'active' : ''}`}
+              title="Razor Tool - Cắt Clip trực tiếp trên Timeline (C)"
+              onClick={() => setActiveTool('razor')}
+            >
+              <Scissors size={15} />
+              <span>C</span>
+            </button>
           </div>
 
-          {/* Rotate & Flip */}
-          <div className="inspector-section">
-            <label className="inspector-label">Xoay & Lật Khung Hình (Rotate / Flip)</label>
-            <div className="btn-group-row">
+          {/* Track Headers Column (V2, V1, A1) */}
+          <div className="pr-track-headers">
+            <div className="pr-ruler-corner">30fps</div>
+            <div className="pr-track-head-row">
+              <span className="pr-track-badge v-track">V2</span>
               <button
                 type="button"
-                className="btn-secondary btn-sm"
-                onClick={() => setRotation((r) => (r + 90) % 360)}
+                className="pr-track-mini-btn"
+                title="Ẩn/Hiện Track Chữ V2"
+                onClick={() => setTrackV2Visible(!trackV2Visible)}
               >
-                <RotateCw size={15} />
-                <span>Xoay ({rotation}°)</span>
+                {trackV2Visible ? <Eye size={13} /> : <EyeOff size={13} />}
               </button>
+            </div>
+            <div className="pr-track-head-row">
+              <span className="pr-track-badge v-track">V1</span>
               <button
                 type="button"
-                className={`btn-secondary btn-sm ${flipH ? 'active-toggle' : ''}`}
-                onClick={() => setFlipH(!flipH)}
+                className="pr-track-mini-btn"
+                title="Ẩn/Hiện Track Video V1"
+                onClick={() => setTrackV1Visible(!trackV1Visible)}
               >
-                <FlipHorizontal size={15} />
-                <span>Lật Ngang</span>
+                {trackV1Visible ? <Eye size={13} /> : <EyeOff size={13} />}
               </button>
+            </div>
+            <div className="pr-track-head-row">
+              <span className="pr-track-badge a-track">A1</span>
               <button
                 type="button"
-                className={`btn-secondary btn-sm ${flipV ? 'active-toggle' : ''}`}
-                onClick={() => setFlipV(!flipV)}
+                className={`pr-track-mini-btn ${trackA1Muted ? 'muted' : ''}`}
+                title="Tắt tiếng Track Audio A1"
+                onClick={() => setTrackA1Muted(!trackA1Muted)}
               >
-                <FlipVertical size={15} />
-                <span>Lật Dọc</span>
+                {trackA1Muted ? <VolumeX size={13} /> : <Volume2 size={13} />}
               </button>
             </div>
           </div>
 
-          {/* Speed & Volume */}
-          <div className="inspector-section">
-            <div className="slider-header">
-              <label className="inspector-label">
-                <Gauge size={14} /> Tốc độ phát (Speed)
-              </label>
-              <span className="mono-badge">{speed}x</span>
-            </div>
-            <input
-              type="range"
-              min="0.25"
-              max="3"
-              step="0.25"
-              value={speed}
-              onChange={(e) => {
-                const val = parseFloat(e.target.value);
-                setSpeed(val);
-                if (videoRef.current) videoRef.current.playbackRate = val;
-              }}
-            />
-          </div>
-
-          <div className="inspector-section">
-            <div className="slider-header">
-              <label className="inspector-label">
-                <Volume2 size={14} /> Âm lượng (Volume Boost)
-              </label>
-              <span className="mono-badge">{volume}%</span>
-            </div>
-            <input
-              type="range"
-              min="0"
-              max="200"
-              step="10"
-              value={volume}
-              onChange={(e) => {
-                const val = parseInt(e.target.value, 10);
-                setVolume(val);
-                if (videoRef.current) videoRef.current.volume = Math.min(1, val / 100);
-              }}
-            />
-          </div>
-
-          {/* Trim Range */}
-          <div className="inspector-section">
-            <label className="inspector-label">Cắt Đoạn Video (Trim Start / End)</label>
-            <div className="form-row-2">
-              <div className="form-group">
-                <label>Bắt đầu (giây)</label>
-                <input
-                  type="number"
-                  min={0}
-                  max={trimEnd}
-                  value={trimStart}
-                  onChange={(e) => setTrimStart(Number(e.target.value))}
-                />
-              </div>
-              <div className="form-group">
-                <label>Kết thúc (giây)</label>
-                <input
-                  type="number"
-                  min={trimStart}
-                  max={duration}
-                  value={trimEnd}
-                  onChange={(e) => setTrimEnd(Number(e.target.value))}
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Add Text Overlay */}
-          <div className="inspector-section">
-            <label className="inspector-label">
-              <Type size={14} /> Chèn Chữ / Phụ Đề Lên Video
-            </label>
-            <input
-              type="text"
-              value={overlayText}
-              onChange={(e) => setOverlayText(e.target.value)}
-              placeholder="Nhập tiêu đề hiển thị trên video..."
-            />
-            <div className="form-row-2 mt-2">
-              <div className="form-group">
-                <label>Màu chữ</label>
-                <input
-                  type="color"
-                  value={textColor}
-                  onChange={(e) => setTextColor(e.target.value)}
-                />
-              </div>
-              <div className="form-group">
-                <label>Cỡ chữ ({textSize}px)</label>
-                <input
-                  type="range"
-                  min="16"
-                  max="64"
-                  value={textSize}
-                  onChange={(e) => setTextSize(Number(e.target.value))}
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Remove Logo / Blur Region */}
-          <div className="inspector-section">
-            <div className="checkbox-row">
-              <input
-                id="chk-delogo"
-                type="checkbox"
-                checked={showDelogo}
-                onChange={(e) => setShowDelogo(e.target.checked)}
+          {/* Scrollable Multi-Track Lanes + Playhead */}
+          <div
+            ref={timelineRef}
+            className={`pr-tracks-canvas ${activeTool === 'razor' ? 'cursor-razor' : ''}`}
+            onMouseDown={handleRulerMouseDown}
+            onMouseMove={handleRulerMouseMove}
+          >
+            {/* Timecode Ruler */}
+            <div className="pr-time-ruler">
+              {/* Highlighted Work Area (In -> Out) */}
+              <div
+                className="pr-work-area"
+                style={{
+                  left: `${(workIn / seqDuration) * 100}%`,
+                  width: `${Math.max(1, ((workOut - workIn) / seqDuration) * 100)}%`
+                }}
               />
-              <label htmlFor="chk-delogo">
-                <strong>Che / Làm mờ Logo (Remove Logo Box)</strong>
-              </label>
+              {Array.from({ length: 9 }).map((_, idx) => {
+                const t = (seqDuration / 8) * idx;
+                return (
+                  <span
+                    key={idx}
+                    className="pr-ruler-tick"
+                    style={{ left: `${(idx / 8) * 100}%` }}
+                  >
+                    {formatSMPTE(t).slice(3, 8)}
+                  </span>
+                );
+              })}
             </div>
-            {showDelogo && (
-              <div className="form-row-2 mt-2">
-                <div className="form-group">
-                  <label>Vị trí X ({delogoBox.x}px)</label>
-                  <input
-                    type="range"
-                    min="0"
-                    max="550"
-                    value={delogoBox.x}
-                    onChange={(e) => setDelogoBox({ ...delogoBox, x: Number(e.target.value) })}
-                  />
+
+            {/* Track V2: Graphics / Text Clips */}
+            <div className="pr-track-lane">
+              {v2Clips.map((clip) => (
+                <div
+                  key={clip.id}
+                  className={`pr-clip pr-clip-v2 ${selectedClipId === clip.id ? 'selected' : ''}`}
+                  style={{
+                    left: `${(clip.start / seqDuration) * 100}%`,
+                    width: `${((clip.end - clip.start) / seqDuration) * 100}%`
+                  }}
+                  onClick={(e) => handleClipClick(e, 'v2', clip)}
+                >
+                  <span className="pr-clip-fx">fx</span>
+                  <span className="pr-clip-label">{gfxStyle.text || clip.name}</span>
                 </div>
-                <div className="form-group">
-                  <label>Vị trí Y ({delogoBox.y}px)</label>
-                  <input
-                    type="range"
-                    min="0"
-                    max="340"
-                    value={delogoBox.y}
-                    onChange={(e) => setDelogoBox({ ...delogoBox, y: Number(e.target.value) })}
-                  />
+              ))}
+            </div>
+
+            {/* Track V1: Video Clips */}
+            <div className="pr-track-lane">
+              {v1Clips.map((clip) => (
+                <div
+                  key={clip.id}
+                  className={`pr-clip pr-clip-v1 ${selectedClipId === clip.id ? 'selected' : ''}`}
+                  style={{
+                    left: `${(clip.start / seqDuration) * 100}%`,
+                    width: `${((clip.end - clip.start) / seqDuration) * 100}%`
+                  }}
+                  onClick={(e) => handleClipClick(e, 'v1', clip)}
+                >
+                  <span className="pr-clip-fx">fx</span>
+                  <span className="pr-clip-label">{clip.name}</span>
+                  <span className="pr-clip-dur">{(clip.end - clip.start).toFixed(1)}s</span>
                 </div>
-              </div>
-            )}
+              ))}
+            </div>
+
+            {/* Track A1: Linked Audio Clips with mini waveform pattern */}
+            <div className="pr-track-lane">
+              {v1Clips.map((clip) => (
+                <div
+                  key={`a1-${clip.id}`}
+                  className={`pr-clip pr-clip-a1 ${trackA1Muted ? 'dimmed' : ''}`}
+                  style={{
+                    left: `${(clip.start / seqDuration) * 100}%`,
+                    width: `${((clip.end - clip.start) / seqDuration) * 100}%`
+                  }}
+                  onClick={(e) => handleClipClick(e, 'v1', clip)}
+                >
+                  <span className="pr-clip-label">{clip.name} [Audio]</span>
+                  <div className="pr-mini-wave-bg" />
+                </div>
+              ))}
+            </div>
+
+            {/* Signature Premiere Blue Playhead Line spanning all tracks */}
+            <div
+              className="pr-playhead-line"
+              style={{ left: `${(playhead / seqDuration) * 100}%` }}
+            >
+              <div className="pr-playhead-cap" />
+            </div>
           </div>
         </div>
       </div>
