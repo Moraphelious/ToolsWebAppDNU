@@ -2685,12 +2685,12 @@ textarea {
   color: #9ca3af;
 }
 
-/* 2. MIDDLE AREA: Inputs Grid + Right Audio Mixer */
+/* 2. MIDDLE AREA: Inputs Grid + Right Audio Mixer & Media Controls */
 .vm26-middle-area {
   display: grid;
-  grid-template-columns: 1fr 245px;
+  grid-template-columns: 1fr 315px;
   background: #141414;
-  min-height: 290px;
+  min-height: 310px;
 }
 
 .vm26-inputs-pane {
@@ -2736,7 +2736,7 @@ textarea {
 
 .vm26-inputs-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(255px, 1fr));
   gap: 0.6rem;
   align-content: start;
 }
@@ -2800,6 +2800,16 @@ textarea {
   text-overflow: ellipsis;
 }
 
+.vm26-vertical-pill {
+  font-family: var(--font-mono);
+  font-size: 0.6rem;
+  font-weight: 700;
+  background: rgba(0, 0, 0, 0.45);
+  color: #38bdf8;
+  padding: 0.04rem 0.28rem;
+  border-radius: 2px;
+}
+
 .vm26-tile-close {
   background: transparent;
   border: none;
@@ -2825,6 +2835,7 @@ textarea {
 .vm26-thumb-canvas {
   width: 100%;
   height: 100%;
+  object-fit: contain;
   display: block;
 }
 
@@ -2848,6 +2859,44 @@ textarea {
   background: rgba(2, 132, 199, 0.12);
 }
 
+.vm26-audio-tile-badge {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  color: #38bdf8;
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+/* Compact Seekbar on Input Tiles & Audio Mixer */
+.vm26-tile-seekbar {
+  background: #181818;
+  border-top: 1px solid #2b2b2b;
+  padding: 0.22rem 0.4rem;
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.vm26-seek-input {
+  flex: 1;
+  min-width: 0;
+  height: 4px;
+  accent-color: #38bdf8;
+  cursor: pointer;
+}
+
+.vm26-time-mini {
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  color: #a3a3a3;
+  min-width: 30px;
+}
+
 .vm26-tile-footer {
   background: #232323;
   border-top: 1px solid #333333;
@@ -2856,30 +2905,44 @@ textarea {
   align-items: center;
   justify-content: space-between;
   gap: 0.25rem;
+  flex-wrap: wrap;
 }
 
 .vm26-tile-ctrls {
   display: flex;
   align-items: center;
   gap: 3px;
+  flex-wrap: wrap;
 }
 
 .vm26-fbtn {
   background: #323232;
   border: 1px solid #454545;
   color: #e5e5e5;
-  font-size: 0.67rem;
+  font-size: 0.66rem;
   font-weight: 700;
-  padding: 0.15rem 0.4rem;
+  padding: 0.16rem 0.38rem;
   border-radius: 2px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 2px;
+}
+
+.vm26-fbtn.quickplay {
+  background: #0369a1;
+  border-color: #0284c7;
+  color: #ffffff;
+}
+
+.vm26-fbtn.quickplay:hover {
+  background: #0284c7;
+  border-color: #38bdf8;
 }
 
 .vm26-fbtn.icon {
-  padding: 0.18rem 0.28rem;
+  padding: 0.18rem 0.26rem;
 }
 
 .vm26-fbtn:hover {
@@ -2904,13 +2967,13 @@ textarea {
 }
 
 .vm26-ovl-btn {
-  width: 20px;
-  height: 20px;
+  width: 19px;
+  height: 19px;
   background: #2f2f2f;
   border: 1px solid #444444;
   color: #a3a3a3;
   font-family: var(--font-mono);
-  font-size: 0.66rem;
+  font-size: 0.64rem;
   font-weight: 700;
   border-radius: 2px;
   cursor: pointer;
@@ -2922,7 +2985,7 @@ textarea {
   color: #ffffff;
 }
 
-/* Right Audio Mixer Pane */
+/* Right Audio Mixer & Media Controls Pane */
 .vm26-mixer-pane {
   background: #191919;
   padding: 0.65rem;
@@ -2934,24 +2997,28 @@ textarea {
 .vm26-mixer-list {
   display: flex;
   flex-direction: column;
-  gap: 0.45rem;
-  max-height: 280px;
+  gap: 0.5rem;
+  max-height: 390px;
   overflow-y: auto;
 }
 
 .vm26-mix-row {
   background: #222222;
   border: 1px solid #303030;
-  border-radius: 3px;
-  padding: 0.4rem 0.5rem;
+  border-radius: 4px;
+  padding: 0.45rem 0.55rem;
   display: flex;
   flex-direction: column;
-  gap: 0.25rem;
+  gap: 0.32rem;
 }
 
 .vm26-mix-row.master {
   border-color: #0284c7;
   background: #1b2432;
+}
+
+.vm26-mix-row.live-bus {
+  border-color: #c2410c;
 }
 
 .vm26-mix-top {
@@ -2969,13 +3036,31 @@ textarea {
   text-overflow: ellipsis;
 }
 
+.vm26-mix-badges {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.vm26-bus-tag {
+  font-family: var(--font-mono);
+  font-size: 0.58rem;
+  font-weight: 800;
+  background: #c2410c;
+  color: #ffffff;
+  padding: 0.08rem 0.28rem;
+  border-radius: 2px;
+}
+
 .vm26-mix-mute {
   background: #303030;
   border: 1px solid #444444;
   color: #22c55e;
-  padding: 0.15rem 0.3rem;
+  padding: 0.14rem 0.28rem;
   border-radius: 2px;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
 }
 
 .vm26-mix-mute.muted {
@@ -2984,9 +3069,53 @@ textarea {
   color: #ffffff;
 }
 
+.vm26-mix-vol-row {
+  display: flex;
+  align-items: center;
+  gap: 0.38rem;
+}
+
+.vm26-mix-sub {
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  color: #737373;
+  width: 22px;
+}
+
+.vm26-mix-pct {
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  color: #a3a3a3;
+  min-width: 28px;
+  text-align: right;
+}
+
 .vm26-mix-slider {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   accent-color: #22c55e;
+}
+
+.vm26-mix-media-deck {
+  border-top: 1px solid #333333;
+  padding-top: 0.35rem;
+  margin-top: 0.1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.32rem;
+}
+
+.vm26-mix-seek-row {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.vm26-mix-transport {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-wrap: wrap;
 }
 
 /* 3. SIGNATURE VMIX 26 BOTTOM FOOTER BAR */

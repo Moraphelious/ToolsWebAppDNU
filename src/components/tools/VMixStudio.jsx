@@ -1,8 +1,9 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import {
-  Plus, Upload, Camera, MonitorPlay, Film, Image as ImageIcon,
+  Plus, Upload, Camera, MonitorPlay, Film, Music,
   Volume2, VolumeX, Play, Pause, RotateCcw, Repeat, X,
-  Maximize2, Circle, Square, Radio, Layers, Trash2, FolderPlus
+  Maximize2, Circle, Square, Radio, FolderPlus, Zap,
+  Rewind, FastForward
 } from 'lucide-react';
 
 function formatClock(sec) {
@@ -12,13 +13,20 @@ function formatClock(sec) {
   return `${h}:${m}:${s}`;
 }
 
+function formatMediaTime(sec) {
+  if (!Number.isFinite(sec) || sec < 0) return '00:00';
+  const total = Math.floor(sec);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
 function getNativeScreenRes(win = typeof window !== 'undefined' ? window : null) {
   try {
     if (!win) return { width: 1920, height: 1080 };
     const dpr = win.devicePixelRatio || 1;
     const rawW = Math.round((win.screen?.width || 1920) * dpr);
     const rawH = Math.round((win.screen?.height || 1080) * dpr);
-    // Keep even pixel dimensions for crisp video encoding & MediaRecorder
     const width = Math.max(640, rawW % 2 === 0 ? rawW : rawW + 1);
     const height = Math.max(360, rawH % 2 === 0 ? rawH : rawH + 1);
     return { width, height };
@@ -32,16 +40,18 @@ function createBlankInput(num) {
     id: `vmix-slot-${num}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     num,
     name: `Blank ${num}`,
-    kind: 'blank', // 'blank' | 'video' | 'image' | 'webcam' | 'screen'
+    kind: 'blank', // 'blank' | 'video' | 'audio' | 'image' | 'webcam' | 'screen'
     isBlank: true,
     mediaUrl: null,
     imgEl: null,
     videoEl: null,
+    audioEl: null,
     stream: null,
-    playing: true,
-    loop: true,
+    playing: false,
+    loop: false,
     muted: false,
-    volume: 100
+    volume: 100,
+    isVertical: false
   };
 }
 
@@ -56,6 +66,9 @@ export function VMixStudio({ onNotify }) {
   const transAnimRef = useRef(null);
   const fileInputRef = useRef(null);
 
+  // Target input ID during Quick Play / Auto transitions (allows transitioning ANY input directly to Output!)
+  const transTargetIdRef = useRef(null);
+
   // EXACTLY 2 DEFAULT BLANK (PURE BLACK) INPUTS — vMix 26 clean startup
   const [inputs, setInputs] = useState(() => [
     createBlankInput(1),
@@ -65,8 +78,11 @@ export function VMixStudio({ onNotify }) {
   const [programId, setProgramId] = useState(null);
   const [previewId, setPreviewId] = useState(null);
 
+  // Separate lightweight time map so seekbars glide smoothly without restarting the 60fps canvas compositor
+  const [mediaTimes, setMediaTimes] = useState({});
+
   // Output Resolution & Scaling (Defaults to AUTO FULL SCREEN native resolution!)
-  const [resPreset, setResPreset] = useState('auto'); // 'auto' | '1080p' | '1440p' | '4k' | '720p'
+  const [resPreset, setResPreset] = useState('auto');
   const [outputRes, setOutputRes] = useState(() => getNativeScreenRes());
   const [outputFps, setOutputFps] = useState(60);
   const [scaleMode, setScaleMode] = useState('fit'); // 'fit' | 'fill' | 'stretch'
@@ -102,12 +118,12 @@ export function VMixStudio({ onNotify }) {
   }, [resPreset]);
 
   // Transition & T-Bar state
-  const [tBar, setTBar] = useState(0); // 0 = Program, 1 = Preview
-  const [transType, setTransType] = useState('fade'); // 'fade' | 'wipe' | 'slide' | 'zoom'
+  const [tBar, setTBar] = useState(0);
+  const [transType, setTransType] = useState('fade');
   const [transDuration, setTransDuration] = useState(500);
   const [ftbActive, setFtbActive] = useState(false);
 
-  // vMix 26 4 Overlay Channels (stores inputId assigned to Overlay 1, 2, 3, 4; all OFF/null by default -> pure black!)
+  // vMix 26 4 Overlay Channels (all OFF by default -> pure black!)
   const [overlayChannels, setOverlayChannels] = useState({
     1: null,
     2: null,
@@ -126,7 +142,7 @@ export function VMixStudio({ onNotify }) {
   const [isDraggingGlobal, setIsDraggingGlobal] = useState(false);
   const [dragOverSlotId, setDragOverSlotId] = useState(null);
 
-  // Add Input Modal/Menu toggle
+  // Add Input Popover & Upload Slot targeting
   const [showAddMenu, setShowAddMenu] = useState(false);
   const [targetSlotForUpload, setTargetSlotForUpload] = useState(null);
 
@@ -179,11 +195,47 @@ export function VMixStudio({ onNotify }) {
     return () => clearInterval(iv);
   }, [isRecording, isStreaming]);
 
-  // Helper to compute draw box according to scaleMode ('fit' | 'fill' | 'stretch')
+  // Smooth 200ms Seekbar & Timecode Telemetry Sync (independent of 60fps canvas loop!)
+  useEffect(() => {
+    const iv = setInterval(() => {
+      const next = {};
+      let hasMedia = false;
+      inputs.forEach((inp) => {
+        const el = inp.videoEl || inp.audioEl;
+        if (el && (inp.kind === 'video' || inp.kind === 'audio')) {
+          hasMedia = true;
+          next[inp.id] = {
+            current: Number.isFinite(el.currentTime) ? el.currentTime : 0,
+            duration: Number.isFinite(el.duration) ? el.duration : 0
+          };
+        }
+      });
+      if (hasMedia) {
+        setMediaTimes(next);
+      }
+    }, 200);
+    return () => clearInterval(iv);
+  }, [inputs]);
+
+  // Helper to compute draw box:
+  // IMPORTANT: For Portrait / Vertical Videos (TikTok, YouTube Shorts, Reels where srcH > srcW),
+  // ALWAYS preserve exact original portrait proportion centered on PURE BLACK (#000000) background
+  // so they are NEVER cropped or stretched!
   const drawMediaFitted = useCallback(
     (ctx, sourceEl, srcW, srcH, dstW, dstH) => {
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
+
+      const isVerticalMedia = srcH > srcW;
+      if (isVerticalMedia) {
+        // TikTok / YouTube Shorts mode: preserve 100% original image centered on pure black pillarbox
+        const scale = Math.min(dstW / srcW, dstH / srcH);
+        const dw = srcW * scale;
+        const dh = srcH * scale;
+        ctx.drawImage(sourceEl, (dstW - dw) / 2, (dstH - dh) / 2, dw, dh);
+        return;
+      }
+
       if (scaleMode === 'stretch') {
         ctx.drawImage(sourceEl, 0, 0, dstW, dstH);
         return;
@@ -199,13 +251,13 @@ export function VMixStudio({ onNotify }) {
     [scaleMode]
   );
 
-  // Render a single Input onto any Canvas 2D Context (PURE BLACK when Blank!)
+  // Render a single Input onto any Canvas 2D Context (PURE BLACK when Blank or Audio-only!)
   const renderInputToCtx = useCallback(
     (ctx, inputObj, w, h) => {
       ctx.fillStyle = '#000000';
       ctx.fillRect(0, 0, w, h);
 
-      if (!inputObj || inputObj.isBlank || inputObj.kind === 'blank') {
+      if (!inputObj || inputObj.isBlank || inputObj.kind === 'blank' || inputObj.kind === 'audio') {
         return;
       }
 
@@ -229,7 +281,7 @@ export function VMixStudio({ onNotify }) {
     [drawMediaFitted]
   );
 
-  // Main Compositor Loop: Renders Preview, Full-Screen Native Program Output (Transitions + 4 Overlays + FTB), and Live Thumbnails
+  // Main 60fps Compositor Loop: Preview + Full Native Screen Program Output + Live Thumbnails
   useEffect(() => {
     const outW = outputRes.width;
     const outH = outputRes.height;
@@ -249,6 +301,9 @@ export function VMixStudio({ onNotify }) {
       frameTick++;
       const pgmObj = inputs.find((i) => i.id === programId) || inputs[0];
       const pvwObj = inputs.find((i) => i.id === previewId) || inputs[1] || inputs[0];
+      const transTargetObj =
+        (transTargetIdRef.current && inputs.find((i) => i.id === transTargetIdRef.current)) ||
+        pvwObj;
 
       // 1. Render PREVIEW Monitor
       const pvwC = previewCanvasRef.current;
@@ -257,7 +312,7 @@ export function VMixStudio({ onNotify }) {
         renderInputToCtx(pCtx, pvwObj, pvwC.width, pvwC.height);
       }
 
-      // 2. Render PROGRAM Output Monitor at FULL NATIVE SCREEN RESOLUTION -> feeds Fullscreen Tab & Recorder!
+      // 2. Render PROGRAM Output Monitor at FULL NATIVE SCREEN RESOLUTION
       const pgmC = programCanvasRef.current;
       if (pgmC) {
         if (pgmC.width !== outW || pgmC.height !== outH) {
@@ -277,10 +332,10 @@ export function VMixStudio({ onNotify }) {
         if (tBar <= 0.001) {
           renderInputToCtx(ctx, pgmObj, w, h);
         } else if (tBar >= 0.999) {
-          renderInputToCtx(ctx, pvwObj, w, h);
+          renderInputToCtx(ctx, transTargetObj, w, h);
         } else {
           renderInputToCtx(ctxA, pgmObj, outW, outH);
-          renderInputToCtx(ctxB, pvwObj, outW, outH);
+          renderInputToCtx(ctxB, transTargetObj, outW, outH);
 
           if (transType === 'fade') {
             ctx.drawImage(offA, 0, 0, w, h);
@@ -314,7 +369,7 @@ export function VMixStudio({ onNotify }) {
           const ovlId = overlayChannels[ch];
           if (!ovlId) return;
           const ovlInput = inputs.find((i) => i.id === ovlId);
-          if (!ovlInput || ovlInput.isBlank) return;
+          if (!ovlInput || ovlInput.isBlank || ovlInput.kind === 'audio') return;
 
           if (ch === 1 || ch === 2) {
             if (ovlInput.kind === 'image' && ovlInput.imgEl && ovlInput.imgEl.complete) {
@@ -351,7 +406,7 @@ export function VMixStudio({ onNotify }) {
         ctx.restore();
       }
 
-      // 3. Update miniature live thumbnails on Input cards (every 3rd frame for smooth performance)
+      // 3. Update miniature live thumbnails on Input cards (every 3rd frame)
       if (frameTick % 3 === 0) {
         inputs.forEach((inp) => {
           const tc = thumbCanvasMapRef.current[inp.id];
@@ -361,22 +416,27 @@ export function VMixStudio({ onNotify }) {
           }
         });
 
-        // Update Master Audio VU bar based on whether active Program video is playing & unmuted
-        const activeSound =
-          !ftbActive &&
-          !masterMuted &&
-          masterVol > 0 &&
-          pgmObj &&
-          pgmObj.kind === 'video' &&
-          pgmObj.playing &&
-          !pgmObj.muted &&
-          pgmObj.volume > 0;
+        // Update Master Audio VU bar based on actively playing audible Program/Audio inputs
+        const audibleInputs = inputs.filter((inp) => {
+          const isLive =
+            inp.kind === 'audio' ||
+            inp.id === programId ||
+            Object.values(overlayChannels).includes(inp.id);
+          return (
+            isLive &&
+            (inp.kind === 'video' || inp.kind === 'audio') &&
+            inp.playing &&
+            !inp.muted &&
+            inp.volume > 0
+          );
+        });
 
-        if (activeSound) {
-          const mult = (masterVol / 100) * (pgmObj.volume / 100);
+        if (!ftbActive && !masterMuted && masterVol > 0 && audibleInputs.length > 0) {
+          const maxVol = Math.max(...audibleInputs.map((a) => a.volume));
+          const mult = (masterVol / 100) * (maxVol / 100);
           setMasterMeter({
-            l: Math.min(96, Math.round((40 + Math.random() * 48) * mult)),
-            r: Math.min(96, Math.round((38 + Math.random() * 48) * mult))
+            l: Math.min(96, Math.round((42 + Math.random() * 48) * mult)),
+            r: Math.min(96, Math.round((39 + Math.random() * 48) * mult))
           });
         } else {
           setMasterMeter({ l: 0, r: 0 });
@@ -388,24 +448,30 @@ export function VMixStudio({ onNotify }) {
 
     rafRef.current = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafRef.current);
-  }, [inputs, programId, previewId, tBar, transType, overlayChannels, ftbActive, masterMuted, masterVol, outputRes, renderInputToCtx, drawMediaFitted]);
+  }, [
+    inputs, programId, previewId, tBar, transType, overlayChannels,
+    ftbActive, masterMuted, masterVol, outputRes, renderInputToCtx, drawMediaFitted
+  ]);
 
-  // Sync HTMLVideoElement audio volumes with Mixer & Program active status
+  // Sync HTMLVideoElement & HTMLAudioElement volumes with Audio Mixer & Live Output
   useEffect(() => {
     inputs.forEach((inp) => {
-      if (inp.videoEl) {
-        const isLivePgm = inp.id === programId || Object.values(overlayChannels).includes(inp.id);
-        const shouldMute = !isLivePgm || ftbActive || masterMuted || inp.muted;
-        inp.videoEl.muted = shouldMute;
-        inp.videoEl.volume = Math.max(0, Math.min(1, (masterVol / 100) * (inp.volume / 100)));
-      }
+      const mediaEl = inp.videoEl || inp.audioEl;
+      if (!mediaEl) return;
+      const isLiveAudio =
+        inp.kind === 'audio' ||
+        inp.id === programId ||
+        Object.values(overlayChannels).includes(inp.id);
+      const shouldMute = !isLiveAudio || ftbActive || masterMuted || inp.muted;
+      mediaEl.muted = shouldMute;
+      mediaEl.volume = Math.max(0, Math.min(1, (masterVol / 100) * (inp.volume / 100)));
     });
   }, [inputs, programId, overlayChannels, ftbActive, masterMuted, masterVol]);
 
-  // SMART INPUT INSERTION LOGIC (Exact user spec!):
-  // 1. If specific targetSlotId provided -> replace that slot.
-  // 2. Otherwise -> find first Blank input among existing slots (Input 1 -> Input 2) and replace it!
-  // 3. If NO blank inputs remain -> append a brand-new Input (Input 3, 4, 5...)!
+  // SMART INPUT INSERTION LOGIC:
+  // 1. Specific slot target -> replace that slot.
+  // 2. Otherwise -> replace first Blank slot (Input 1 -> Input 2).
+  // 3. When both blank slots are filled -> append new Input 3, 4, 5...
   const attachMediaPayload = useCallback((payload, specificSlotId = null) => {
     setInputs((prev) => {
       const next = [...prev];
@@ -418,12 +484,15 @@ export function VMixStudio({ onNotify }) {
       }
 
       if (targetIdx !== -1) {
-        // Clean up old media in replaced slot
         const old = next[targetIdx];
         if (old.stream) old.stream.getTracks().forEach((t) => t.stop());
         if (old.videoEl) {
           old.videoEl.pause();
           old.videoEl.src = '';
+        }
+        if (old.audioEl) {
+          old.audioEl.pause();
+          old.audioEl.src = '';
         }
         next[targetIdx] = {
           ...old,
@@ -434,23 +503,23 @@ export function VMixStudio({ onNotify }) {
         return next;
       }
 
-      // All default blank inputs are filled -> create a new Input!
       const nextNum = next.length + 1;
       const created = {
         id: `vmix-inp-${nextNum}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
         num: nextNum,
-        playing: true,
-        loop: true,
+        playing: false,
+        loop: false,
         muted: false,
         volume: 100,
         isBlank: false,
+        isVertical: false,
         ...payload
       };
       return [...next, created];
     });
   }, []);
 
-  // Process uploaded or dragged files (Images & Videos)
+  // Process uploaded or dragged files (Videos, Images, Audio) — NO AUTO-PLAY on upload!
   const handleFilesAdded = useCallback(
     (fileList, specificSlotId = null) => {
       const files = Array.from(fileList || []);
@@ -470,7 +539,10 @@ export function VMixStudio({ onNotify }) {
                 mediaUrl: url,
                 imgEl: img,
                 videoEl: null,
-                stream: null
+                audioEl: null,
+                stream: null,
+                playing: false,
+                isVertical: img.naturalHeight > img.naturalWidth
               },
               slotTarget
             );
@@ -480,11 +552,34 @@ export function VMixStudio({ onNotify }) {
         } else if (file.type.startsWith('video/')) {
           const vid = document.createElement('video');
           vid.src = url;
-          vid.loop = true;
+          vid.loop = false;
           vid.muted = true;
           vid.playsInline = true;
+          vid.preload = 'auto';
           vid.crossOrigin = 'anonymous';
-          vid.play().catch(() => {});
+
+          // Decode initial visible frame WITHOUT auto-playing (exact vMix 26 behavior!)
+          vid.addEventListener('loadedmetadata', () => {
+            const vertical = (vid.videoHeight || 0) > (vid.videoWidth || 0);
+            if (vid.currentTime === 0 && (vid.duration || 0) > 0.05) {
+              vid.currentTime = 0.05;
+            }
+            setInputs((prev) =>
+              prev.map((item) =>
+                item.videoEl === vid ? { ...item, isVertical: vertical } : item
+              )
+            );
+          });
+
+          vid.addEventListener('ended', () => {
+            setInputs((prev) =>
+              prev.map((item) =>
+                item.videoEl === vid && !item.loop ? { ...item, playing: false } : item
+              )
+            );
+          });
+
+          vid.load();
 
           attachMediaPayload(
             {
@@ -493,15 +588,49 @@ export function VMixStudio({ onNotify }) {
               mediaUrl: url,
               imgEl: null,
               videoEl: vid,
+              audioEl: null,
               stream: null,
-              playing: true,
-              loop: true
+              playing: false, // Stay PAUSED until Play or Quick Play!
+              loop: false,
+              isVertical: false
             },
             slotTarget
           );
-          onNotify?.(`Đã nạp video "${file.name}" vào Input!`);
+          onNotify?.(`Đã nạp video "${file.name}" (đang tạm dừng — bấm Quick Play hoặc Play để phát)!`);
+        } else if (file.type.startsWith('audio/')) {
+          const aud = document.createElement('audio');
+          aud.src = url;
+          aud.loop = false;
+          aud.preload = 'auto';
+
+          aud.addEventListener('ended', () => {
+            setInputs((prev) =>
+              prev.map((item) =>
+                item.audioEl === aud && !item.loop ? { ...item, playing: false } : item
+              )
+            );
+          });
+
+          aud.load();
+
+          attachMediaPayload(
+            {
+              name: file.name,
+              kind: 'audio',
+              mediaUrl: url,
+              imgEl: null,
+              videoEl: null,
+              audioEl: aud,
+              stream: null,
+              playing: false,
+              loop: false,
+              isVertical: false
+            },
+            slotTarget
+          );
+          onNotify?.(`Đã nạp file âm thanh "${file.name}" vào Input!`);
         } else {
-          onNotify?.(`Định dạng "${file.name}" chưa hỗ trợ. Vui lòng chọn file Video (MP4/WebM) hoặc Ảnh (PNG/JPG/WEBP).`);
+          onNotify?.(`Định dạng "${file.name}" chưa hỗ trợ. Vui lòng chọn Video, Ảnh hoặc Âm thanh (MP3/WAV).`);
         }
       });
     },
@@ -522,8 +651,10 @@ export function VMixStudio({ onNotify }) {
         name: 'Camera (Webcam)',
         kind: 'webcam',
         videoEl: vid,
+        audioEl: null,
         stream,
-        imgEl: null
+        imgEl: null,
+        playing: true
       });
       onNotify?.('Đã thêm Camera Webcam vào Input!');
     } catch {
@@ -545,8 +676,10 @@ export function VMixStudio({ onNotify }) {
         name: 'Desktop Capture',
         kind: 'screen',
         videoEl: vid,
+        audioEl: null,
         stream,
-        imgEl: null
+        imgEl: null,
+        playing: true
       });
       onNotify?.('Đã thêm nguồn chia sẻ Màn hình vào Input!');
     } catch {
@@ -567,8 +700,11 @@ export function VMixStudio({ onNotify }) {
       inp.videoEl.pause();
       inp.videoEl.src = '';
     }
+    if (inp.audioEl) {
+      inp.audioEl.pause();
+      inp.audioEl.src = '';
+    }
 
-    // Clear overlay references
     setOverlayChannels((prev) => {
       const copy = { ...prev };
       [1, 2, 3, 4].forEach((k) => {
@@ -578,7 +714,6 @@ export function VMixStudio({ onNotify }) {
     });
 
     setInputs((prev) => {
-      // Keep minimum 2 slots (if <= 2 slots, reset this slot back to Blank Black!)
       if (prev.length <= 2) {
         return prev.map((item) =>
           item.id === inp.id ? { ...createBlankInput(item.num), id: item.id } : item
@@ -594,27 +729,61 @@ export function VMixStudio({ onNotify }) {
     });
   };
 
-  // Toggle Play/Pause or Restart for a video input
+  // MEDIA TRANSPORT CONTROLS (Play/Pause, Restart, Seekbar, Skip -5s/+5s, Loop, Mute, Volume)
   const toggleInputPlay = (inpId) => {
     setInputs((prev) =>
       prev.map((inp) => {
-        if (inp.id !== inpId || !inp.videoEl) return inp;
+        const el = inp.videoEl || inp.audioEl;
+        if (inp.id !== inpId || !el) return inp;
         if (inp.playing) {
-          inp.videoEl.pause();
+          el.pause();
           return { ...inp, playing: false };
         }
-        inp.videoEl.play().catch(() => {});
+        if (el.duration && el.currentTime >= el.duration - 0.1) {
+          el.currentTime = 0;
+        }
+        el.play().catch(() => {});
         return { ...inp, playing: true };
       })
     );
   };
 
-  const restartInputVideo = (inpId) => {
+  const restartInputMedia = (inpId) => {
+    setInputs((prev) =>
+      prev.map((inp) => {
+        const el = inp.videoEl || inp.audioEl;
+        if (inp.id !== inpId || !el) return inp;
+        el.currentTime = 0;
+        if (inp.playing) {
+          el.play().catch(() => {});
+        }
+        return inp;
+      })
+    );
+    setMediaTimes((prev) => ({
+      ...prev,
+      [inpId]: { ...(prev[inpId] || { duration: 0 }), current: 0 }
+    }));
+  };
+
+  const seekInputMedia = (inpId, targetSec) => {
     const found = inputs.find((i) => i.id === inpId);
-    if (found?.videoEl) {
-      found.videoEl.currentTime = 0;
-      found.videoEl.play().catch(() => {});
-    }
+    const el = found?.videoEl || found?.audioEl;
+    if (!el) return;
+    const dur = Number.isFinite(el.duration) ? el.duration : 0;
+    const clamped = Math.max(0, Math.min(dur || targetSec, Number(targetSec)));
+    el.currentTime = clamped;
+    setMediaTimes((prev) => ({
+      ...prev,
+      [inpId]: { current: clamped, duration: dur }
+    }));
+  };
+
+  const skipInputMedia = (inpId, deltaSec) => {
+    const found = inputs.find((i) => i.id === inpId);
+    const el = found?.videoEl || found?.audioEl;
+    if (!el) return;
+    seekInputMedia(inpId, (el.currentTime || 0) + deltaSec);
   };
 
   const toggleInputLoop = (inpId) => {
@@ -622,7 +791,8 @@ export function VMixStudio({ onNotify }) {
       prev.map((inp) => {
         if (inp.id !== inpId) return inp;
         const nextLoop = !inp.loop;
-        if (inp.videoEl) inp.videoEl.loop = nextLoop;
+        const el = inp.videoEl || inp.audioEl;
+        if (el) el.loop = nextLoop;
         return { ...inp, loop: nextLoop };
       })
     );
@@ -640,42 +810,87 @@ export function VMixStudio({ onNotify }) {
     );
   };
 
-  // SWITCHER TRANSITIONS
+  // SWITCHER TRANSITIONS + VMIX 26 QUICK PLAY
+  const runAutoTransition = useCallback(
+    (type, overrideTargetId = null, customMs = null) => {
+      const targetId = overrideTargetId || previewId;
+      const oldPgmId = programId;
+      if (!targetId || targetId === oldPgmId) return;
+
+      transTargetIdRef.current = targetId;
+      setTransType(type);
+      cancelAnimationFrame(transAnimRef.current);
+      const start = performance.now();
+      const dur = customMs ?? transDuration;
+
+      const step = (now) => {
+        const p = Math.min(1, (now - start) / dur);
+        setTBar(p);
+        if (p < 1) {
+          transAnimRef.current = requestAnimationFrame(step);
+        } else {
+          setProgramId(targetId);
+          setPreviewId(oldPgmId);
+          transTargetIdRef.current = null;
+          setTBar(0);
+        }
+      };
+      transAnimRef.current = requestAnimationFrame(step);
+    },
+    [previewId, programId, transDuration]
+  );
+
   const handleCut = () => {
     const oldPgm = programId;
     setProgramId(previewId);
     setPreviewId(oldPgm);
+    transTargetIdRef.current = null;
     setTBar(0);
   };
 
-  const runAutoTransition = (type) => {
-    setTransType(type);
-    cancelAnimationFrame(transAnimRef.current);
-    const start = performance.now();
-    const dur = transDuration;
-    const targetPvw = previewId;
-    const oldPgm = programId;
+  // VMIX 26 SIGNATURE QUICK PLAY:
+  // Instantly transitions ANY input straight to Output (300ms Quick Fade) AND starts playing its video/audio!
+  // Also cleanly pauses the previous Program video so two videos never clash!
+  const handleQuickPlay = (inpId) => {
+    const target = inputs.find((i) => i.id === inpId);
+    if (!target) return;
 
-    const step = (now) => {
-      const p = Math.min(1, (now - start) / dur);
-      setTBar(p);
-      if (p < 1) {
-        transAnimRef.current = requestAnimationFrame(step);
-      } else {
-        setProgramId(targetPvw);
-        setPreviewId(oldPgm);
-        setTBar(0);
-      }
-    };
-    transAnimRef.current = requestAnimationFrame(step);
+    // 1. Start playing target media (or restart if at end), and pause old Program video
+    setInputs((prev) =>
+      prev.map((inp) => {
+        const el = inp.videoEl || inp.audioEl;
+        if (inp.id === inpId && el && (inp.kind === 'video' || inp.kind === 'audio')) {
+          if (el.duration && (el.currentTime >= el.duration - 0.15 || el.currentTime <= 0.08)) {
+            el.currentTime = 0;
+          }
+          el.play().catch(() => {});
+          return { ...inp, playing: true };
+        }
+        // Pause previous Program video when switching away via Quick Play
+        if (inp.id === programId && inp.id !== inpId && inp.kind === 'video' && inp.videoEl && inp.playing) {
+          inp.videoEl.pause();
+          return { ...inp, playing: false };
+        }
+        return inp;
+      })
+    );
+
+    // 2. If it's a visual input (not audio-only) and not already on Program, transition directly to Output!
+    if (target.kind !== 'audio' && target.id !== programId) {
+      runAutoTransition('fade', target.id, 300);
+    }
+
+    onNotify?.(`Quick Play: Đang phát "${target.name}" trên Output!`);
   };
 
   const handleTBarDrag = (val) => {
     const n = Number(val);
+    transTargetIdRef.current = previewId;
     if (n >= 0.99) {
       const oldPgm = programId;
       setProgramId(previewId);
       setPreviewId(oldPgm);
+      transTargetIdRef.current = null;
       setTBar(0);
     } else {
       setTBar(n);
@@ -689,7 +904,7 @@ export function VMixStudio({ onNotify }) {
     }));
   };
 
-  // VMIX 26 FULLSCREEN OUTPUT -> OPENS A SEPARATE DEDICATED TAB & ENTERS FULLSCREEN LIVE!
+  // VMIX 26 FULLSCREEN OUTPUT -> OPENS SEPARATE DEDICATED TAB AT FULL NATIVE SCREEN RESOLUTION
   const handleToggleFullscreenTab = () => {
     if (isFullscreenOpen && fullscreenWinRef.current && !fullscreenWinRef.current.closed) {
       fullscreenWinRef.current.close();
@@ -702,7 +917,6 @@ export function VMixStudio({ onNotify }) {
     const pgmCanvas = programCanvasRef.current;
     if (!pgmCanvas) return;
 
-    // Open a dedicated new tab/window for Program Output
     const newWin = window.open('', '_blank');
     if (!newWin) {
       onNotify?.('Trình duyệt đã chặn cửa sổ bật lên (Pop-up). Hãy cho phép mở tab mới rồi nhấn lại Fullscreen!');
@@ -780,13 +994,10 @@ export function VMixStudio({ onNotify }) {
 </html>`);
     newWin.document.close();
 
-    // Sync exact native screen resolution of the Fullscreen tab immediately (supports 2nd monitor!)
     if (resPreset === 'auto') {
-      const targetScreenRes = getNativeScreenRes(newWin);
-      setOutputRes(targetScreenRes);
+      setOutputRes(getNativeScreenRes(newWin));
     }
 
-    // Attach live Full-Screen Resolution MediaStream from Program Canvas to the separate tab's <video>
     try {
       const liveStream = pgmCanvas.captureStream(outputFps);
       const attachStream = () => {
@@ -805,7 +1016,7 @@ export function VMixStudio({ onNotify }) {
     }
 
     onNotify?.(
-      `Đã mở Tab Fullscreen Output (${outputRes.width}×${outputRes.height} @ ${outputFps}fps)! Nếu kéo tab sang màn hình phụ, độ phân giải sẽ tự khớp theo màn hình đó.`
+      `Đã mở Tab Fullscreen Output (${outputRes.width}×${outputRes.height} @ ${outputFps}fps)!`
     );
   };
 
@@ -884,11 +1095,11 @@ export function VMixStudio({ onNotify }) {
         }
       }}
     >
-      {/* Hidden File Input for Click-to-Upload */}
+      {/* Hidden File Input (Supports Video, Image, and Audio!) */}
       <input
         ref={fileInputRef}
         type="file"
-        accept="video/*,image/*"
+        accept="video/*,image/*,audio/*"
         multiple
         hidden
         onChange={(e) => {
@@ -898,9 +1109,9 @@ export function VMixStudio({ onNotify }) {
         }}
       />
 
-      {/* 1. VMIX 26 TOP MONITOR BAY: PREVIEW (GREEN) | TRANSITION STRIP & T-BAR | OUTPUT (ORANGE/RED) | MASTER METER */}
+      {/* 1. VMIX 26 TOP MONITOR BAY */}
       <div className="vm26-top-bay">
-        {/* PREVIEW MONITOR (GREEN HEADER) */}
+        {/* PREVIEW MONITOR (GREEN) */}
         <div className="vm26-monitor-box">
           <div className="vm26-mon-bar pvw">
             <span className="vm26-mon-num">{pvwObj?.num || 2}</span>
@@ -955,7 +1166,6 @@ export function VMixStudio({ onNotify }) {
             </button>
           </div>
 
-          {/* Vertical T-Bar Hardware Fader */}
           <div className="vm26-tbar-col" title="Kéo T-Bar để trộn hình thủ công từ Preview sang Output">
             <div className="vm26-tbar-track">
               <div className="vm26-tbar-fill" style={{ height: `${tBar * 100}%` }} />
@@ -974,7 +1184,7 @@ export function VMixStudio({ onNotify }) {
           </div>
         </div>
 
-        {/* PROGRAM / OUTPUT MONITOR (ORANGE-RED HEADER) */}
+        {/* PROGRAM / OUTPUT MONITOR (ORANGE-RED) */}
         <div className="vm26-monitor-box">
           <div className="vm26-mon-bar pgm">
             <span className="vm26-mon-num">{pgmObj?.num || 1}</span>
@@ -1007,13 +1217,13 @@ export function VMixStudio({ onNotify }) {
         </div>
       </div>
 
-      {/* 2. MIDDLE AREA: INPUTS RACK (LEFT) + VMIX 26 AUDIO MIXER (RIGHT) */}
+      {/* 2. MIDDLE AREA: INPUTS RACK (LEFT) + AUDIO MIXER & MEDIA TRANSPORT (RIGHT) */}
       <div className="vm26-middle-area">
-        {/* INPUTS RACK (Drag & Drop Media Anywhere Here!) */}
+        {/* LEFT: INPUTS RACK */}
         <div className="vm26-inputs-pane">
           <div className="vm26-pane-header">
             <span>
-              <strong>All Inputs ({inputs.length})</strong> — Kéo thả file Ảnh / Video trực tiếp vào ô trống hoặc bất kỳ đâu để nạp nguồn
+              <strong>All Inputs ({inputs.length})</strong> — Kéo thả Ảnh / Video / Âm thanh vào ô trống (video nạp vào sẽ tạm dừng sẵn khung hình đầu)
             </span>
             <button
               type="button"
@@ -1023,7 +1233,7 @@ export function VMixStudio({ onNotify }) {
                 fileInputRef.current?.click();
               }}
             >
-              <Upload size={13} /> Tải Ảnh / Video Lên
+              <Upload size={13} /> Tải Media Lên
             </button>
           </div>
 
@@ -1032,6 +1242,8 @@ export function VMixStudio({ onNotify }) {
               const isPgm = inp.id === programId;
               const isPvw = inp.id === previewId;
               const isDragOver = dragOverSlotId === inp.id;
+              const isPlayable = inp.kind === 'video' || inp.kind === 'audio';
+              const tInfo = mediaTimes[inp.id] || { current: 0, duration: 0 };
 
               return (
                 <div
@@ -1058,7 +1270,7 @@ export function VMixStudio({ onNotify }) {
                     }
                   }}
                 >
-                  {/* Input Top Header Bar (Green = Preview, Orange/Red = Output, Dark = Idle) */}
+                  {/* Header Bar */}
                   <div
                     className={`vm26-tile-head ${isPgm ? 'pgm' : isPvw ? 'pvw' : ''}`}
                     onClick={() => setPreviewId(inp.id)}
@@ -1067,6 +1279,14 @@ export function VMixStudio({ onNotify }) {
                     <span className="vm26-tile-name" title={inp.name}>
                       {inp.name}
                     </span>
+                    {inp.isVertical && (
+                      <span
+                        className="vm26-vertical-pill"
+                        title="Video dọc (TikTok / YouTube Shorts) — Tự giữ nguyên tỷ lệ ảnh gốc & phủ nền đen"
+                      >
+                        9:16
+                      </span>
+                    )}
                     <button
                       type="button"
                       className="vm26-tile-close"
@@ -1080,13 +1300,11 @@ export function VMixStudio({ onNotify }) {
                     </button>
                   </div>
 
-                  {/* Live 16:9 Thumbnail Canvas (Pure Black if Blank) */}
+                  {/* Live Thumbnail Canvas */}
                   <div
                     className="vm26-tile-preview"
                     onClick={() => setPreviewId(inp.id)}
-                    onDoubleClick={() => {
-                      setProgramId(inp.id);
-                    }}
+                    onDoubleClick={() => handleQuickPlay(inp.id)}
                   >
                     <canvas
                       ref={(el) => {
@@ -1109,26 +1327,59 @@ export function VMixStudio({ onNotify }) {
                         <span>Trống (Đen) — Kéo thả / Click chọn media</span>
                       </div>
                     )}
+                    {inp.kind === 'audio' && (
+                      <div className="vm26-audio-tile-badge">
+                        <Music size={20} />
+                        <span>{inp.playing ? 'Đang phát âm thanh...' : 'File Âm Thanh (Tạm dừng)'}</span>
+                      </div>
+                    )}
                   </div>
 
-                  {/* vMix 26 Bottom Control Bar per Input: Quick Play, Loop, Audio, Overlay 1 2 3 4 */}
+                  {/* Compact Seekbar directly on Video/Audio Input Tile */}
+                  {isPlayable && (
+                    <div className="vm26-tile-seekbar">
+                      <span className="vm26-time-mini">{formatMediaTime(tInfo.current)}</span>
+                      <input
+                        type="range"
+                        min="0"
+                        max={tInfo.duration || 1}
+                        step="0.1"
+                        value={Math.min(tInfo.current, tInfo.duration || 1)}
+                        onChange={(e) => seekInputMedia(inp.id, e.target.value)}
+                        className="vm26-seek-input"
+                        aria-label={`Tua ${inp.name}`}
+                      />
+                      <span className="vm26-time-mini">{formatMediaTime(tInfo.duration)}</span>
+                    </div>
+                  )}
+
+                  {/* Bottom Input Strip: Quick Play + Cut + Play/Pause/Loop + Overlays 1 2 3 4 */}
                   <div className="vm26-tile-footer">
                     <div className="vm26-tile-ctrls">
                       <button
                         type="button"
+                        className="vm26-fbtn quickplay"
+                        title="Quick Play (vMix): Chuyển thẳng lên Output & bắt đầu phát ngay"
+                        onClick={() => handleQuickPlay(inp.id)}
+                      >
+                        <Zap size={10} /> Quick Play
+                      </button>
+
+                      <button
+                        type="button"
                         className="vm26-fbtn"
-                        title="Quick Cut lên Output (Program)"
+                        title="Cut lên Output (giữ nguyên trạng thái phát/dừng)"
                         onClick={() => setProgramId(inp.id)}
                       >
                         Cut
                       </button>
 
-                      {inp.kind === 'video' && (
+                      {isPlayable && (
                         <>
                           <button
                             type="button"
-                            className="vm26-fbtn icon"
-                            title={inp.playing ? 'Tạm dừng video' : 'Phát video'}
+                            className={`vm26-fbtn icon ${inp.playing ? 'active' : ''}`}
+                            title={inp.playing ? 'Tạm dừng' : 'Phát'}
                             onClick={() => toggleInputPlay(inp.id)}
                           >
                             {inp.playing ? <Pause size={11} /> : <Play size={11} />}
@@ -1137,7 +1388,7 @@ export function VMixStudio({ onNotify }) {
                             type="button"
                             className="vm26-fbtn icon"
                             title="Phát lại từ đầu"
-                            onClick={() => restartInputVideo(inp.id)}
+                            onClick={() => restartInputMedia(inp.id)}
                           >
                             <RotateCcw size={11} />
                           </button>
@@ -1150,17 +1401,6 @@ export function VMixStudio({ onNotify }) {
                             <Repeat size={11} />
                           </button>
                         </>
-                      )}
-
-                      {inp.kind === 'video' && (
-                        <button
-                          type="button"
-                          className={`vm26-fbtn icon ${inp.muted ? 'muted' : ''}`}
-                          title="Tắt / Bật tiếng Input"
-                          onClick={() => toggleInputMute(inp.id)}
-                        >
-                          {inp.muted ? <VolumeX size={11} /> : <Volume2 size={11} />}
-                        </button>
                       )}
                     </div>
 
@@ -1175,8 +1415,8 @@ export function VMixStudio({ onNotify }) {
                             className={`vm26-ovl-btn ${isOn ? 'active' : ''}`}
                             title={
                               ch <= 2
-                                ? `Overlay ${ch} (Phủ toàn màn hình — hợp với ảnh PNG/Logo)`
-                                : `Overlay ${ch} (Khung nhỏ PiP góc ${ch === 3 ? 'trên' : 'dưới'} phải)`
+                                ? `Overlay ${ch} (Phủ toàn màn hình — hợp ảnh PNG/Logo)`
+                                : `Overlay ${ch} (PiP góc ${ch === 3 ? 'trên' : 'dưới'} phải)`
                             }
                             onClick={() => toggleOverlaySlot(ch, inp.id)}
                           >
@@ -1192,10 +1432,10 @@ export function VMixStudio({ onNotify }) {
           </div>
         </div>
 
-        {/* RIGHT: VMIX 26 AUDIO MIXER DOCK */}
+        {/* RIGHT: VMIX 26 AUDIO MIXER + MEDIA SEEKBAR & VIDEO TRANSPORT CONTROLS */}
         <div className="vm26-mixer-pane">
           <div className="vm26-pane-header">
-            <strong>Audio Mixer</strong>
+            <strong>Audio Mixer & Điều Khiển Media</strong>
             <span className="mono-text">{masterMuted ? 'MUTED' : `${masterVol}%`}</span>
           </div>
 
@@ -1203,7 +1443,7 @@ export function VMixStudio({ onNotify }) {
             {/* Master Bus */}
             <div className="vm26-mix-row master">
               <div className="vm26-mix-top">
-                <span className="vm26-mix-name">Master</span>
+                <span className="vm26-mix-name">Master Output</span>
                 <button
                   type="button"
                   className={`vm26-mix-mute ${masterMuted ? 'muted' : ''}`}
@@ -1222,38 +1462,124 @@ export function VMixStudio({ onNotify }) {
               />
             </div>
 
-            {/* Individual Inputs Audio Strips */}
-            {inputs.map((inp) => (
-              <div key={`mix-${inp.id}`} className="vm26-mix-row">
-                <div className="vm26-mix-top">
-                  <span className="vm26-mix-name">
-                    {inp.num}. {inp.name}
-                  </span>
-                  <button
-                    type="button"
-                    className={`vm26-mix-mute ${inp.muted ? 'muted' : ''}`}
-                    onClick={() => toggleInputMute(inp.id)}
-                  >
-                    {inp.muted ? <VolumeX size={13} /> : <Volume2 size={13} />}
-                  </button>
+            {/* Individual Inputs: Volume + Mute + Seekbar + Basic Video Transport Controls */}
+            {inputs.map((inp) => {
+              const isPlayable = inp.kind === 'video' || inp.kind === 'audio';
+              const tInfo = mediaTimes[inp.id] || { current: 0, duration: 0 };
+              const isLive = inp.id === programId;
+
+              return (
+                <div key={`mix-${inp.id}`} className={`vm26-mix-row ${isLive ? 'live-bus' : ''}`}>
+                  <div className="vm26-mix-top">
+                    <span className="vm26-mix-name" title={inp.name}>
+                      {inp.num}. {inp.name}
+                    </span>
+                    <div className="vm26-mix-badges">
+                      {isLive && <span className="vm26-bus-tag">OUT</span>}
+                      <button
+                        type="button"
+                        className={`vm26-mix-mute ${inp.muted ? 'muted' : ''}`}
+                        title="Tắt / Bật âm thanh Input"
+                        onClick={() => toggleInputMute(inp.id)}
+                      >
+                        {inp.muted ? <VolumeX size={12} /> : <Volume2 size={12} />}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Audio Volume Fader */}
+                  <div className="vm26-mix-vol-row">
+                    <span className="vm26-mix-sub">Vol</span>
+                    <input
+                      type="range"
+                      min="0"
+                      max="100"
+                      value={inp.volume}
+                      onChange={(e) => setInputVolume(inp.id, e.target.value)}
+                      className="vm26-mix-slider"
+                    />
+                    <span className="vm26-mix-pct">{inp.volume}%</span>
+                  </div>
+
+                  {/* Video / Audio Seekbar & Basic Playback Controls right in the Audio panel! */}
+                  {isPlayable && (
+                    <div className="vm26-mix-media-deck">
+                      <div className="vm26-mix-seek-row">
+                        <span className="vm26-time-mini">{formatMediaTime(tInfo.current)}</span>
+                        <input
+                          type="range"
+                          min="0"
+                          max={tInfo.duration || 1}
+                          step="0.1"
+                          value={Math.min(tInfo.current, tInfo.duration || 1)}
+                          onChange={(e) => seekInputMedia(inp.id, e.target.value)}
+                          className="vm26-seek-input"
+                          aria-label={`Seekbar ${inp.name}`}
+                        />
+                        <span className="vm26-time-mini">{formatMediaTime(tInfo.duration)}</span>
+                      </div>
+
+                      <div className="vm26-mix-transport">
+                        <button
+                          type="button"
+                          className="vm26-fbtn quickplay"
+                          title="Quick Play: Đưa lên Output & phát ngay"
+                          onClick={() => handleQuickPlay(inp.id)}
+                        >
+                          <Zap size={10} /> Quick Play
+                        </button>
+                        <button
+                          type="button"
+                          className={`vm26-fbtn icon ${inp.playing ? 'active' : ''}`}
+                          title={inp.playing ? 'Tạm dừng' : 'Phát'}
+                          onClick={() => toggleInputPlay(inp.id)}
+                        >
+                          {inp.playing ? <Pause size={11} /> : <Play size={11} />}
+                        </button>
+                        <button
+                          type="button"
+                          className="vm26-fbtn icon"
+                          title="Lùi 5 giây"
+                          onClick={() => skipInputMedia(inp.id, -5)}
+                        >
+                          <Rewind size={11} />
+                        </button>
+                        <button
+                          type="button"
+                          className="vm26-fbtn icon"
+                          title="Tiến 5 giây"
+                          onClick={() => skipInputMedia(inp.id, 5)}
+                        >
+                          <FastForward size={11} />
+                        </button>
+                        <button
+                          type="button"
+                          className="vm26-fbtn icon"
+                          title="Về đầu (00:00)"
+                          onClick={() => restartInputMedia(inp.id)}
+                        >
+                          <RotateCcw size={11} />
+                        </button>
+                        <button
+                          type="button"
+                          className={`vm26-fbtn icon ${inp.loop ? 'active' : ''}`}
+                          title="Lặp lại (Loop)"
+                          onClick={() => toggleInputLoop(inp.id)}
+                        >
+                          <Repeat size={11} />
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
-                <input
-                  type="range"
-                  min="0"
-                  max="100"
-                  value={inp.volume}
-                  onChange={(e) => setInputVolume(inp.id, e.target.value)}
-                  className="vm26-mix-slider"
-                />
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       </div>
 
       {/* 3. SIGNATURE VMIX 26 BOTTOM FOOTER BAR */}
       <div className="vm26-footer-bar">
-        {/* Left: Add Input Button with vMix 26 Popup Picker */}
         <div className="vm26-add-wrap">
           <button
             type="button"
@@ -1274,7 +1600,7 @@ export function VMixStudio({ onNotify }) {
                   fileInputRef.current?.click();
                 }}
               >
-                <Film size={15} /> Video / Image File (MP4, WebM, PNG, JPG)
+                <Film size={15} /> Video / Image / Audio (MP4, PNG, MP3...)
               </button>
               <button type="button" onClick={handleAddWebcam}>
                 <Camera size={15} /> Camera (Webcam)
@@ -1289,7 +1615,6 @@ export function VMixStudio({ onNotify }) {
           )}
         </div>
 
-        {/* Center: vMix 26 Main Output Controls (Record, Stream, Fullscreen Separate Tab) */}
         <div className="vm26-foot-center">
           <button
             type="button"
@@ -1330,7 +1655,6 @@ export function VMixStudio({ onNotify }) {
           )}
         </div>
 
-        {/* Right: vMix 26 Live Output Resolution, FPS & Scale Controls */}
         <div className="vm26-foot-telemetry">
           <select
             className="vm26-foot-select"
@@ -1363,11 +1687,11 @@ export function VMixStudio({ onNotify }) {
             className="vm26-foot-select"
             value={scaleMode}
             onChange={(e) => setScaleMode(e.target.value)}
-            title="Chế độ co giãn khung hình trên màn hình Output"
+            title="Chế độ co giãn khung hình (Video dọc TikTok/Shorts luôn giữ nguyên tỷ lệ & phủ nền đen)"
             aria-label="Chế độ co giãn"
           >
             <option value="fit">Fit (Giữ tỷ lệ)</option>
-            <option value="fill">Fill (Tràn màn hình)</option>
+            <option value="fill">Fill (Tràn viền ngang)</option>
             <option value="stretch">Stretch (Kéo khít)</option>
           </select>
         </div>
