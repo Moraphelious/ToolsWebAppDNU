@@ -6,7 +6,7 @@ import {
 import { CATEGORIES, TOOLS } from './data/toolsData';
 import { DynamicIcon } from './components/DynamicIcon';
 import { ShortlinkStudio, loadShortlinks, saveShortlinks } from './components/tools/ShortlinkStudio';
-import { VideoStudio } from './components/tools/VideoStudio';
+import { VideoEditorPage } from './components/tools/VideoEditorPage';
 import { VMixStudio } from './components/tools/VMixStudio';
 import { AudioStudio } from './components/tools/AudioStudio';
 import { RecorderStudio, TextToSpeechStudio } from './components/tools/RecorderStudio';
@@ -39,11 +39,20 @@ export default function App() {
     }, 3200);
   };
 
-  // Handle Hash Routing for Shortlinks (/#/s/:slug or /#/r/:encoded) & Tools (/#/tool/:id)
+  // Handle Hash Routing:
+  // - /#/editor or /#/editor/:toolId -> Standalone Full-Viewport Video Editor Page (no homepage chrome!)
+  // - /#/s/:slug or /#/r/:encoded -> Shortlink redirector
+  // - /#/tool/:id -> Tool studio
   useEffect(() => {
     const checkHash = () => {
       const hash = window.location.hash || '';
-      if (hash.startsWith('#/s/')) {
+      if (hash === '#/editor' || hash === '#/editor/') {
+        setActiveToolId('video-editor');
+      } else if (hash.startsWith('#/editor/')) {
+        const subId = hash.replace('#/editor/', '').trim();
+        const exists = TOOLS.find((t) => t.id === subId && t.engine === 'video');
+        setActiveToolId(exists ? exists.id : 'video-editor');
+      } else if (hash.startsWith('#/s/')) {
         const slug = hash.replace('#/s/', '').trim();
         const allLinks = loadShortlinks();
         const found = allLinks.find((item) => item.slug === slug);
@@ -76,6 +85,8 @@ export default function App() {
         const tId = hash.replace('#/tool/', '').trim();
         const exists = TOOLS.find((t) => t.id === tId);
         if (exists) setActiveToolId(exists.id);
+      } else if (hash === '' || hash === '#' || hash === '#/') {
+        setActiveToolId(null);
       }
     };
 
@@ -91,7 +102,11 @@ export default function App() {
 
   const openTool = (tool) => {
     setActiveToolId(tool.id);
-    window.location.hash = `/tool/${tool.id}`;
+    if (tool.engine === 'video') {
+      window.location.hash = tool.id === 'video-editor' ? '/editor' : `/editor/${tool.id}`;
+    } else {
+      window.location.hash = `/tool/${tool.id}`;
+    }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -151,8 +166,6 @@ export default function App() {
         return <ShortlinkStudio tool={tool} onNotify={showToast} />;
       case 'vmix':
         return <VMixStudio tool={tool} onNotify={showToast} />;
-      case 'video':
-        return <VideoStudio tool={tool} onNotify={showToast} />;
       case 'audio':
         return <AudioStudio tool={tool} onNotify={showToast} />;
       case 'recorder':
@@ -174,6 +187,25 @@ export default function App() {
     typeof window !== 'undefined'
       ? window.location.origin + window.location.pathname
       : 'https://dnu.tools/';
+
+  // DEDICATED STANDALONE FULL-VIEWPORT VIDEO EDITOR SUB-PAGE (NO HOMEPAGE NAVBAR OR FOOTER!)
+  if (activeTool?.engine === 'video') {
+    return (
+      <>
+        <VideoEditorPage
+          tool={activeTool}
+          onBackHome={closeTool}
+          onNotify={showToast}
+        />
+        {toastMsg && (
+          <div className="toast-notification" role="status">
+            <CheckCircle2 size={18} style={{ color: '#eab308' }} />
+            <span>{toastMsg}</span>
+          </div>
+        )}
+      </>
+    );
+  }
 
   return (
     <div className="app-wrapper">
