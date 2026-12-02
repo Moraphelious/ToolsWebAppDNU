@@ -12,6 +12,21 @@ function formatClock(sec) {
   return `${h}:${m}:${s}`;
 }
 
+function getNativeScreenRes(win = typeof window !== 'undefined' ? window : null) {
+  try {
+    if (!win) return { width: 1920, height: 1080 };
+    const dpr = win.devicePixelRatio || 1;
+    const rawW = Math.round((win.screen?.width || 1920) * dpr);
+    const rawH = Math.round((win.screen?.height || 1080) * dpr);
+    // Keep even pixel dimensions for crisp video encoding & MediaRecorder
+    const width = Math.max(640, rawW % 2 === 0 ? rawW : rawW + 1);
+    const height = Math.max(360, rawH % 2 === 0 ? rawH : rawH + 1);
+    return { width, height };
+  } catch {
+    return { width: 1920, height: 1080 };
+  }
+}
+
 function createBlankInput(num) {
   return {
     id: `vmix-slot-${num}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -50,11 +65,41 @@ export function VMixStudio({ onNotify }) {
   const [programId, setProgramId] = useState(null);
   const [previewId, setPreviewId] = useState(null);
 
+  // Output Resolution & Scaling (Defaults to AUTO FULL SCREEN native resolution!)
+  const [resPreset, setResPreset] = useState('auto'); // 'auto' | '1080p' | '1440p' | '4k' | '720p'
+  const [outputRes, setOutputRes] = useState(() => getNativeScreenRes());
+  const [outputFps, setOutputFps] = useState(60);
+  const [scaleMode, setScaleMode] = useState('fit'); // 'fit' | 'fill' | 'stretch'
+
   // Initialize Program = Input 1, Preview = Input 2 once on mount
   useEffect(() => {
     setProgramId((prev) => prev || inputs[0]?.id);
     setPreviewId((prev) => prev || inputs[1]?.id);
   }, []);
+
+  // Keep Output Resolution synced with Screen when preset === 'auto'
+  useEffect(() => {
+    const applyPreset = () => {
+      if (resPreset === 'auto') {
+        const targetWin =
+          fullscreenWinRef.current && !fullscreenWinRef.current.closed
+            ? fullscreenWinRef.current
+            : window;
+        setOutputRes(getNativeScreenRes(targetWin));
+      } else if (resPreset === '4k') {
+        setOutputRes({ width: 3840, height: 2160 });
+      } else if (resPreset === '1440p') {
+        setOutputRes({ width: 2560, height: 1440 });
+      } else if (resPreset === '1080p') {
+        setOutputRes({ width: 1920, height: 1080 });
+      } else if (resPreset === '720p') {
+        setOutputRes({ width: 1280, height: 720 });
+      }
+    };
+    applyPreset();
+    window.addEventListener('resize', applyPreset);
+    return () => window.removeEventListener('resize', applyPreset);
+  }, [resPreset]);
 
   // Transition & T-Bar state
   const [tBar, setTBar] = useState(0); // 0 = Program, 1 = Preview
@@ -101,16 +146,27 @@ export function VMixStudio({ onNotify }) {
     };
   }, []);
 
-  // Poll fullscreen popup closed state
+  // Poll fullscreen popup closed state & dynamically track 2nd-monitor screen resolution!
   useEffect(() => {
     if (!isFullscreenOpen) return;
     const iv = setInterval(() => {
-      if (!fullscreenWinRef.current || fullscreenWinRef.current.closed) {
+      const fWin = fullscreenWinRef.current;
+      if (!fWin || fWin.closed) {
         setIsFullscreenOpen(false);
+        if (resPreset === 'auto') {
+          setOutputRes(getNativeScreenRes(window));
+        }
+        return;
+      }
+      if (resPreset === 'auto') {
+        const nextRes = getNativeScreenRes(fWin);
+        setOutputRes((prev) =>
+          prev.width !== nextRes.width || prev.height !== nextRes.height ? nextRes : prev
+        );
       }
     }, 500);
     return () => clearInterval(iv);
-  }, [isFullscreenOpen]);
+  }, [isFullscreenOpen, resPreset]);
 
   // Stream / Record timer
   useEffect(() => {
@@ -123,48 +179,67 @@ export function VMixStudio({ onNotify }) {
     return () => clearInterval(iv);
   }, [isRecording, isStreaming]);
 
+  // Helper to compute draw box according to scaleMode ('fit' | 'fill' | 'stretch')
+  const drawMediaFitted = useCallback(
+    (ctx, sourceEl, srcW, srcH, dstW, dstH) => {
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      if (scaleMode === 'stretch') {
+        ctx.drawImage(sourceEl, 0, 0, dstW, dstH);
+        return;
+      }
+      const scale =
+        scaleMode === 'fill'
+          ? Math.max(dstW / srcW, dstH / srcH)
+          : Math.min(dstW / srcW, dstH / srcH);
+      const dw = srcW * scale;
+      const dh = srcH * scale;
+      ctx.drawImage(sourceEl, (dstW - dw) / 2, (dstH - dh) / 2, dw, dh);
+    },
+    [scaleMode]
+  );
+
   // Render a single Input onto any Canvas 2D Context (PURE BLACK when Blank!)
-  const renderInputToCtx = useCallback((ctx, inputObj, w, h) => {
-    ctx.fillStyle = '#000000';
-    ctx.fillRect(0, 0, w, h);
+  const renderInputToCtx = useCallback(
+    (ctx, inputObj, w, h) => {
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(0, 0, w, h);
 
-    if (!inputObj || inputObj.isBlank || inputObj.kind === 'blank') {
-      return;
-    }
+      if (!inputObj || inputObj.isBlank || inputObj.kind === 'blank') {
+        return;
+      }
 
-    if (inputObj.kind === 'image' && inputObj.imgEl && inputObj.imgEl.complete) {
-      // Aspect-ratio preserving fit (letterbox/pillarbox on black like vMix 26)
-      const iw = inputObj.imgEl.naturalWidth || w;
-      const ih = inputObj.imgEl.naturalHeight || h;
-      const scale = Math.min(w / iw, h / ih);
-      const dw = iw * scale;
-      const dh = ih * scale;
-      ctx.drawImage(inputObj.imgEl, (w - dw) / 2, (h - dh) / 2, dw, dh);
-      return;
-    }
+      if (inputObj.kind === 'image' && inputObj.imgEl && inputObj.imgEl.complete) {
+        const iw = inputObj.imgEl.naturalWidth || w;
+        const ih = inputObj.imgEl.naturalHeight || h;
+        drawMediaFitted(ctx, inputObj.imgEl, iw, ih, w, h);
+        return;
+      }
 
-    if (
-      (inputObj.kind === 'video' || inputObj.kind === 'webcam' || inputObj.kind === 'screen') &&
-      inputObj.videoEl &&
-      inputObj.videoEl.readyState >= 2
-    ) {
-      const vw = inputObj.videoEl.videoWidth || w;
-      const vh = inputObj.videoEl.videoHeight || h;
-      const scale = Math.min(w / vw, h / vh);
-      const dw = vw * scale;
-      const dh = vh * scale;
-      ctx.drawImage(inputObj.videoEl, (w - dw) / 2, (h - dh) / 2, dw, dh);
-    }
-  }, []);
+      if (
+        (inputObj.kind === 'video' || inputObj.kind === 'webcam' || inputObj.kind === 'screen') &&
+        inputObj.videoEl &&
+        inputObj.videoEl.readyState >= 2
+      ) {
+        const vw = inputObj.videoEl.videoWidth || w;
+        const vh = inputObj.videoEl.videoHeight || h;
+        drawMediaFitted(ctx, inputObj.videoEl, vw, vh, w, h);
+      }
+    },
+    [drawMediaFitted]
+  );
 
-  // Main 30/60fps Compositor Loop: Renders Preview, Program (with Transitions + 4 Overlays + FTB), and Live Input Thumbnails
+  // Main Compositor Loop: Renders Preview, Full-Screen Native Program Output (Transitions + 4 Overlays + FTB), and Live Thumbnails
   useEffect(() => {
+    const outW = outputRes.width;
+    const outH = outputRes.height;
+
     const offA = document.createElement('canvas');
     const offB = document.createElement('canvas');
-    offA.width = 1280;
-    offA.height = 720;
-    offB.width = 1280;
-    offB.height = 720;
+    offA.width = outW;
+    offA.height = outH;
+    offB.width = outW;
+    offB.height = outH;
     const ctxA = offA.getContext('2d');
     const ctxB = offB.getContext('2d');
 
@@ -182,10 +257,16 @@ export function VMixStudio({ onNotify }) {
         renderInputToCtx(pCtx, pvwObj, pvwC.width, pvwC.height);
       }
 
-      // 2. Render PROGRAM Output Monitor (1280x720 Full HD Canvas -> feeds Fullscreen Tab & Recorder!)
+      // 2. Render PROGRAM Output Monitor at FULL NATIVE SCREEN RESOLUTION -> feeds Fullscreen Tab & Recorder!
       const pgmC = programCanvasRef.current;
       if (pgmC) {
+        if (pgmC.width !== outW || pgmC.height !== outH) {
+          pgmC.width = outW;
+          pgmC.height = outH;
+        }
         const ctx = pgmC.getContext('2d');
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         const w = pgmC.width;
         const h = pgmC.height;
 
@@ -198,8 +279,8 @@ export function VMixStudio({ onNotify }) {
         } else if (tBar >= 0.999) {
           renderInputToCtx(ctx, pvwObj, w, h);
         } else {
-          renderInputToCtx(ctxA, pgmObj, 1280, 720);
-          renderInputToCtx(ctxB, pvwObj, 1280, 720);
+          renderInputToCtx(ctxA, pgmObj, outW, outH);
+          renderInputToCtx(ctxB, pvwObj, outW, outH);
 
           if (transType === 'fade') {
             ctx.drawImage(offA, 0, 0, w, h);
@@ -229,9 +310,6 @@ export function VMixStudio({ onNotify }) {
         }
 
         // Composite Overlay Channels 1, 2, 3, 4 on top of Program Output
-        // Overlay 1 & 2 = Fullscreen alpha overlay (great for PNG graphics/logos/lower thirds)
-        // Overlay 3 = Picture-in-Picture Top-Right
-        // Overlay 4 = Picture-in-Picture Bottom-Right
         [1, 2, 3, 4].forEach((ch) => {
           const ovlId = overlayChannels[ch];
           if (!ovlId) return;
@@ -239,26 +317,26 @@ export function VMixStudio({ onNotify }) {
           if (!ovlInput || ovlInput.isBlank) return;
 
           if (ch === 1 || ch === 2) {
-            // Draw directly with transparency preserved for PNG images or video overlay
             if (ovlInput.kind === 'image' && ovlInput.imgEl && ovlInput.imgEl.complete) {
               const iw = ovlInput.imgEl.naturalWidth || w;
               const ih = ovlInput.imgEl.naturalHeight || h;
-              const sc = Math.min(w / iw, h / ih);
-              ctx.drawImage(ovlInput.imgEl, (w - iw * sc) / 2, (h - ih * sc) / 2, iw * sc, ih * sc);
+              drawMediaFitted(ctx, ovlInput.imgEl, iw, ih, w, h);
             } else if (ovlInput.videoEl && ovlInput.videoEl.readyState >= 2) {
-              ctx.drawImage(ovlInput.videoEl, 0, 0, w, h);
+              const vw = ovlInput.videoEl.videoWidth || w;
+              const vh = ovlInput.videoEl.videoHeight || h;
+              drawMediaFitted(ctx, ovlInput.videoEl, vw, vh, w, h);
             }
           } else {
-            // PiP box for Overlay 3 (Top-Right) & Overlay 4 (Bottom-Right)
-            const pipW = w * 0.3;
-            const pipH = h * 0.3;
-            const pipX = w - pipW - 24;
-            const pipY = ch === 3 ? 24 : h - pipH - 24;
-            renderInputToCtx(ctxB, ovlInput, 1280, 720);
+            const pipW = Math.round(w * 0.3);
+            const pipH = Math.round(h * 0.3);
+            const margin = Math.round(Math.min(w, h) * 0.03);
+            const pipX = w - pipW - margin;
+            const pipY = ch === 3 ? margin : h - pipH - margin;
+            renderInputToCtx(ctxB, ovlInput, outW, outH);
             ctx.save();
             ctx.drawImage(offB, pipX, pipY, pipW, pipH);
             ctx.strokeStyle = 'rgba(255,255,255,0.45)';
-            ctx.lineWidth = 2;
+            ctx.lineWidth = Math.max(2, Math.round(w / 640));
             ctx.strokeRect(pipX, pipY, pipW, pipH);
             ctx.restore();
           }
@@ -310,7 +388,7 @@ export function VMixStudio({ onNotify }) {
 
     rafRef.current = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafRef.current);
-  }, [inputs, programId, previewId, tBar, transType, overlayChannels, ftbActive, masterMuted, masterVol, renderInputToCtx]);
+  }, [inputs, programId, previewId, tBar, transType, overlayChannels, ftbActive, masterMuted, masterVol, outputRes, renderInputToCtx, drawMediaFitted]);
 
   // Sync HTMLVideoElement audio volumes with Mixer & Program active status
   useEffect(() => {
@@ -678,7 +756,7 @@ export function VMixStudio({ onNotify }) {
 </head>
 <body>
   <video id="vmix-out-video" autoplay muted playsinline></video>
-  <button id="fs-hint">⛶ Nhấn vào đây (hoặc phím F) để phóng Fullscreen tuyệt đối</button>
+  <button id="fs-hint">⛶ Click màn hình (hoặc phím F) để Fullscreen (${outputRes.width}×${outputRes.height})</button>
   <script>
     const btn = document.getElementById('fs-hint');
     function goFS() {
@@ -688,7 +766,9 @@ export function VMixStudio({ onNotify }) {
       }
     }
     btn.addEventListener('click', goFS);
-    document.addEventListener('dblclick', goFS);
+    document.body.addEventListener('click', () => {
+      if (!document.fullscreenElement) goFS();
+    });
     document.addEventListener('keydown', (e) => {
       if (e.key.toLowerCase() === 'f') goFS();
     });
@@ -700,15 +780,20 @@ export function VMixStudio({ onNotify }) {
 </html>`);
     newWin.document.close();
 
-    // Attach live 30fps MediaStream from Program Canvas to the separate tab's <video>
+    // Sync exact native screen resolution of the Fullscreen tab immediately (supports 2nd monitor!)
+    if (resPreset === 'auto') {
+      const targetScreenRes = getNativeScreenRes(newWin);
+      setOutputRes(targetScreenRes);
+    }
+
+    // Attach live Full-Screen Resolution MediaStream from Program Canvas to the separate tab's <video>
     try {
-      const liveStream = pgmCanvas.captureStream(30);
+      const liveStream = pgmCanvas.captureStream(outputFps);
       const attachStream = () => {
         const vEl = newWin.document.getElementById('vmix-out-video');
         if (vEl) {
           vEl.srcObject = liveStream;
           vEl.play().catch(() => {});
-          // Attempt immediate fullscreen entry inside the new tab
           if (newWin.document.documentElement.requestFullscreen) {
             newWin.document.documentElement.requestFullscreen().catch(() => {});
           }
@@ -719,10 +804,12 @@ export function VMixStudio({ onNotify }) {
       onNotify?.('Không thể gắn luồng video sang tab Fullscreen.');
     }
 
-    onNotify?.('Đã mở Tab Fullscreen Output riêng biệt! Mọi chuyển cảnh ở đây sẽ phát trực tiếp sang tab đó.');
+    onNotify?.(
+      `Đã mở Tab Fullscreen Output (${outputRes.width}×${outputRes.height} @ ${outputFps}fps)! Nếu kéo tab sang màn hình phụ, độ phân giải sẽ tự khớp theo màn hình đó.`
+    );
   };
 
-  // RECORD PROGRAM OUTPUT (.WEBM)
+  // RECORD PROGRAM OUTPUT (.WEBM) AT FULL NATIVE SCREEN RESOLUTION & HIGH BITRATE
   const handleToggleRecord = () => {
     if (isRecording) {
       if (recorderRef.current && recorderRef.current.state === 'recording') {
@@ -735,8 +822,20 @@ export function VMixStudio({ onNotify }) {
     const pgm = programCanvasRef.current;
     if (!pgm) return;
     try {
-      const stream = pgm.captureStream(30);
-      const rec = new MediaRecorder(stream, { mimeType: 'video/webm' });
+      const stream = pgm.captureStream(outputFps);
+      const bitrate = outputRes.width >= 2560 ? 20000000 : 12000000;
+      let rec;
+      try {
+        rec = new MediaRecorder(stream, {
+          mimeType: 'video/webm;codecs=vp9',
+          videoBitsPerSecond: bitrate
+        });
+      } catch {
+        rec = new MediaRecorder(stream, {
+          mimeType: 'video/webm',
+          videoBitsPerSecond: bitrate
+        });
+      }
       recChunksRef.current = [];
       rec.ondataavailable = (ev) => {
         if (ev.data.size > 0) recChunksRef.current.push(ev.data);
@@ -747,14 +846,14 @@ export function VMixStudio({ onNotify }) {
         setRecordedUrl(url);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `vmix26-record-${Date.now()}.webm`;
+        a.download = `vmix26-${outputRes.width}x${outputRes.height}-${Date.now()}.webm`;
         a.click();
-        onNotify?.('Đã lưu bản ghi Program Output (.WEBM)!');
+        onNotify?.(`Đã lưu bản ghi Program Output (${outputRes.width}×${outputRes.height})!`);
       };
       recorderRef.current = rec;
       rec.start();
       setIsRecording(true);
-      onNotify?.('🔴 Bắt đầu ghi hình Program Output (1280×720 30fps)...');
+      onNotify?.(`🔴 Đang ghi hình Program Output (${outputRes.width}×${outputRes.height} @ ${outputFps}fps)...`);
     } catch {
       onNotify?.('Trình duyệt không hỗ trợ ghi WebM.');
     }
@@ -809,7 +908,12 @@ export function VMixStudio({ onNotify }) {
             <span className="vm26-mon-tag">PREVIEW</span>
           </div>
           <div className="vm26-mon-screen">
-            <canvas ref={previewCanvasRef} width={640} height={360} className="vm26-canvas" />
+            <canvas
+              ref={previewCanvasRef}
+              width={960}
+              height={Math.max(360, Math.round((960 * outputRes.height) / outputRes.width))}
+              className="vm26-canvas"
+            />
           </div>
         </div>
 
@@ -875,10 +979,17 @@ export function VMixStudio({ onNotify }) {
           <div className="vm26-mon-bar pgm">
             <span className="vm26-mon-num">{pgmObj?.num || 1}</span>
             <span className="vm26-mon-title">{pgmObj?.name || 'Blank 1'}</span>
-            <span className="vm26-mon-tag">OUTPUT</span>
+            <span className="vm26-mon-tag">
+              OUTPUT • {outputRes.width}×{outputRes.height}
+            </span>
           </div>
           <div className="vm26-mon-screen">
-            <canvas ref={programCanvasRef} width={1280} height={720} className="vm26-canvas" />
+            <canvas
+              ref={programCanvasRef}
+              width={outputRes.width}
+              height={outputRes.height}
+              className="vm26-canvas"
+            />
           </div>
         </div>
 
@@ -1219,11 +1330,46 @@ export function VMixStudio({ onNotify }) {
           )}
         </div>
 
-        {/* Right: vMix 26 Telemetry */}
+        {/* Right: vMix 26 Live Output Resolution, FPS & Scale Controls */}
         <div className="vm26-foot-telemetry">
-          <span>1280×720 30p</span>
-          <span>•</span>
-          <span>vMix 26 Web</span>
+          <select
+            className="vm26-foot-select"
+            value={resPreset}
+            onChange={(e) => setResPreset(e.target.value)}
+            title="Độ phân giải đầu ra Output (Mặc định khớp 100% theo màn hình)"
+            aria-label="Độ phân giải Output"
+          >
+            <option value="auto">
+              Full Screen ({outputRes.width}×{outputRes.height})
+            </option>
+            <option value="1080p">1920×1080 (Full HD)</option>
+            <option value="1440p">2560×1440 (2K QHD)</option>
+            <option value="4k">3840×2160 (4K UHD)</option>
+            <option value="720p">1280×720 (HD)</option>
+          </select>
+
+          <select
+            className="vm26-foot-select"
+            value={outputFps}
+            onChange={(e) => setOutputFps(Number(e.target.value))}
+            title="Tốc độ khung hình đầu ra"
+            aria-label="Tốc độ khung hình"
+          >
+            <option value={60}>60p</option>
+            <option value={30}>30p</option>
+          </select>
+
+          <select
+            className="vm26-foot-select"
+            value={scaleMode}
+            onChange={(e) => setScaleMode(e.target.value)}
+            title="Chế độ co giãn khung hình trên màn hình Output"
+            aria-label="Chế độ co giãn"
+          >
+            <option value="fit">Fit (Giữ tỷ lệ)</option>
+            <option value="fill">Fill (Tràn màn hình)</option>
+            <option value="stretch">Stretch (Kéo khít)</option>
+          </select>
         </div>
       </div>
     </div>
