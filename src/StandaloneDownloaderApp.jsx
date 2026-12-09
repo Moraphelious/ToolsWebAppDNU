@@ -1,8 +1,8 @@
 import { useState, useRef, useEffect } from 'react';
 import {
   Download, Music, Film, Link2, ClipboardPaste, X, Sun, Moon,
-  Search, CheckCircle2, AlertCircle, Upload, Trash2, Play,
-  FileAudio, FileVideo, Image as ImageIcon, RefreshCw, ShieldAlert
+  Search, AlertCircle, Upload, Trash2,
+  FileAudio, FileVideo, Image as ImageIcon, ShieldAlert
 } from 'lucide-react';
 
 // ================= PURE-JS AUDIO ENCODERS & DEMUXERS =================

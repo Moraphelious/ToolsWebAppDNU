@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import {
   Search, Sun, Moon, ArrowLeft, Link2, Copy, Check, ExternalLink,
-  ShieldCheck, Zap, Layers, Sparkles, CheckCircle2, Radio
+  ShieldCheck, Zap, Layers, CheckCircle2, Radio
 } from 'lucide-react';
 import { CATEGORIES, TOOLS } from './data/toolsData';
 import { DynamicIcon } from './components/DynamicIcon';

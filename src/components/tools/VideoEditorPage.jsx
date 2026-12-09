@@ -1,11 +1,11 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
-  Folder, FolderUp, Sparkles, Type, Frame, Video, MessageSquare,
+  Folder, FolderUp, Type, Frame, Video, MessageSquare,
   Undo2, Redo2, Download, Scissors, Copy, Trash2, Volume2, VolumeX,
   SkipBack, Play, Pause, SkipForward, ZoomIn, ZoomOut, Maximize,
   RotateCw, FlipHorizontal, FlipVertical, Plus, Music, Image as ImageIcon,
-  Film, Camera, MonitorPlay, Mic, Circle, Square, Magnet, ArrowLeft,
-  ArrowRight, Grid, CheckCircle2, X, Sliders
+  Film, Camera, MonitorPlay, Circle, Square, Magnet, ArrowLeft,
+  ArrowRight, X, Sliders
 } from 'lucide-react';
 
 function formatEditorTime(sec) {
