@@ -1,0 +1,71 @@
+{
+  "id": "./",
+  "name": "DNUTools — Bộ Công Cụ Đại Học Đại Nam",
+  "short_name": "DNUTools",
+  "description": "DNUTools — 69+ công cụ Video, vMix 26, Audio, PDF, Ảnh, Dữ liệu, Developer, FileDrop Torrent P2P & Shortlink chạy 100% trên trình duyệt.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone"],
+  "orientation": "any",
+  "background_color": "#ffffff",
+  "theme_color": "#f37423",
+  "lang": "vi",
+  "categories": ["utilities", "productivity", "developer"],
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-maskable-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "./icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Torrent Swarm P2P",
+      "short_name": "Torrent",
+      "description": "Truyền file nhiều GB ngang hàng WebRTC",
+      "url": "./#/tool/filedrop-torrent",
+      "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Video Editor",
+      "short_name": "Video",
+      "description": "Trình cắt ghép video đa lớp",
+      "url": "./#/editor",
+      "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "vMix 26 Live",
+      "short_name": "vMix 26",
+      "description": "Bàn trộn hình trực tuyến",
+      "url": "./#/tool/vmix-live-studio",
+      "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Shortlink & QR",
+      "short_name": "Shortlink",
+      "description": "Rút gọn liên kết & tạo mã QR",
+      "url": "./#/tool/shortlink-creator",
+      "icons": [{ "src": "./icons/icon-192.png", "sizes": "192x192" }]
+    }
+  ]
+}
