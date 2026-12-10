@@ -6337,6 +6337,369 @@ textarea {
   gap: 0.45rem;
 }
 
+/* ==========================================================================
+   Torrent Swarm P2P UI (.ts-*) — Disk-Backed OPFS Multi-Peer File Transfer
+   ========================================================================== */
+.ts-head-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.ts-tab-count {
+  margin-left: 0.45rem;
+  padding: 0.06rem 0.42rem;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.jk-tab:not(.active) .ts-tab-count {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.ts-badges-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.ts-opfs-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 0.22rem 0.6rem;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.ts-opfs-badge.ok {
+  background: rgba(14, 165, 233, 0.12);
+  border-color: rgba(14, 165, 233, 0.3);
+  color: #0284c7;
+}
+[data-theme='dark'] .ts-opfs-badge.ok {
+  color: #38bdf8;
+}
+
+.ts-tip-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius-md);
+  background: var(--brand-soft);
+  border: 1px solid var(--border-strong);
+  font-size: 0.84rem;
+}
+
+.ts-top-grid {
+  display: grid;
+  grid-template-columns: 1.15fr 1fr;
+  gap: 1rem;
+  align-items: stretch;
+}
+
+.ts-seed-drop {
+  background: var(--bg-surface);
+  border: 1.5px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: 1.35rem 1.25rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 0.5rem;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.ts-seed-drop:hover,
+.ts-seed-drop.over {
+  border-color: var(--brand-primary);
+  background: var(--brand-soft);
+}
+
+.ts-seed-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: var(--brand-soft);
+  color: var(--brand-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ts-join-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 1.15rem;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.ts-join-form {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.ts-join-form input {
+  flex: 1;
+  min-width: 0;
+  padding: 0.48rem 0.7rem;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: 0.85rem;
+}
+
+.ts-join-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.ts-hashing-bar {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 0.85rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.ts-hashing-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.84rem;
+  flex-wrap: wrap;
+}
+
+.ts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.ts-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 1rem 1.1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.ts-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.ts-file-info {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.ts-file-info h4 {
+  font-size: 0.95rem;
+  font-weight: 700;
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ts-state {
+  font-size: 0.71rem;
+  font-weight: 700;
+  padding: 0.14rem 0.52rem;
+  border-radius: 6px;
+  text-transform: uppercase;
+}
+
+.ts-state.seeding {
+  background: rgba(34, 197, 94, 0.14);
+  color: #16a34a;
+}
+[data-theme='dark'] .ts-state.seeding {
+  color: #4ade80;
+}
+
+.ts-state.dl {
+  background: var(--brand-soft);
+  color: var(--brand-primary);
+}
+
+.ts-state.paused {
+  background: rgba(234, 179, 8, 0.15);
+  color: #ca8a04;
+}
+
+.ts-ih {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.ts-storage-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  padding: 0.18rem 0.52rem;
+  border-radius: 6px;
+}
+
+.ts-metrics {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.ts-metrics > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.ts-sha {
+  color: #16a34a;
+  font-weight: 600;
+}
+[data-theme='dark'] .ts-sha {
+  color: #4ade80;
+}
+
+.ts-map-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.ts-map-canvas {
+  width: 100%;
+  height: 16px;
+  display: block;
+  border-radius: 5px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.ts-map-legend {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  flex-wrap: wrap;
+  font-size: 0.73rem;
+  color: var(--text-muted);
+}
+
+.ts-map-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+}
+
+.ts-map-legend i {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  display: inline-block;
+}
+.ts-map-legend i.done { background: #22c55e; }
+.ts-map-legend i.active { background: #f59e0b; }
+.ts-map-legend i.miss { background: #cbd5e1; }
+[data-theme='dark'] .ts-map-legend i.miss { background: #334155; }
+
+.ts-peer-chips {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.ts-peer-chip {
+  font-size: 0.74rem;
+  font-family: var(--font-mono);
+  padding: 0.16rem 0.5rem;
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.ts-peer-chip.seed {
+  border-color: rgba(34, 197, 94, 0.4);
+  color: #16a34a;
+}
+[data-theme='dark'] .ts-peer-chip.seed {
+  color: #4ade80;
+}
+
+.ts-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.ts-btn-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.ts-del-btn:hover {
+  color: #dc2626;
+  border-color: rgba(220, 38, 38, 0.4);
+}
+
+.ts-qr-pop {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  flex-wrap: wrap;
+  padding: 0.75rem;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.84rem;
+}
+
 /* ---------- Responsive Breakpoints ---------- */
 @media (max-width: 980px) {
   .jk-app {
@@ -6372,7 +6735,8 @@ textarea {
   .jk-grid-2,
   .jk-grid-2.wide-left,
   .jk-grid-2.wide-right,
-  .fd-stage {
+  .fd-stage,
+  .ts-top-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }
