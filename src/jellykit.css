@@ -2098,6 +2098,39 @@
   flex-wrap: wrap;
 }
 
+.ts-speed-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.2rem 0.35rem;
+  border-radius: 9px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.ts-speed-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 0.22rem 0.52rem;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.ts-speed-btn:hover {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.ts-speed-btn.active {
+  background: var(--brand-primary);
+  color: #ffffff;
+}
+
 .ts-opfs-badge {
   display: inline-flex;
   align-items: center;

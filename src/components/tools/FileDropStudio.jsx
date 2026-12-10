@@ -4,18 +4,22 @@ import QRCode from 'qrcode';
 import {
   Wifi, WifiOff, Send, Copy, Check, Download, Laptop, Smartphone, X, Upload,
   MessageSquare, RefreshCw, Link2, ShieldCheck, Share2, HardDrive, Pause, Play,
-  Trash2, FileJson, QrCode, Users, ArrowDown, ArrowUp, CheckCircle2, FolderUp
+  Trash2, FileJson, QrCode, Users, ArrowDown, ArrowUp, CheckCircle2, FolderUp, Zap
 } from 'lucide-react';
 import {
-  SUB_BLOCK,
+  SPEED_PROFILES,
   PieceStore,
   base64ToBitfield,
   bitfieldToBase64,
   countPieces,
   createBitfield,
   createTorrentMeta,
+  decodeBinaryFrame,
+  encodeBlockFrame,
+  encodeDirectChunkFrame,
   fmtBytes,
   fmtEta,
+  getSafeBlockSize,
   hasPiece,
   isOpfsSupported,
   loadSavedSwarms,
@@ -23,21 +27,25 @@ import {
   saveSwarmProgress,
   selectNextPiece,
   setPiece,
-  sha256Hex
+  waitForChannelDrain
 } from './torrentSwarmEngine';
 
 /* ==========================================================================
-   FileDrop Studio — Direct Drop 1-1 + Torrent Swarm P2P (WebRTC + OPFS)
-   - Direct Drop: kéo thả tức thì qua WebRTC; file > 32 MB tự ghi đĩa OPFS.
-   - Torrent Swarm P2P: chia mảnh 256 KB–2 MB kèm SHA-256, lưu OPFS không tràn RAM,
-     tải Rarest-First song song đa peer, tự động Re-seed & Peer Exchange (PEX),
-     Pause/Resume khi rớt mạng hoặc tải lại trang, xuất/nhập .dnu-torrent.json.
+   FileDrop Studio — High-Speed P2P Direct Drop & Torrent Swarm
+   - OPFS Dedicated Worker (SyncAccessHandle O(1) I/O + off-thread SHA-256).
+   - Raw DataChannel wire protocol + 36B binary frame codec (zero BinaryPack).
+   - Event-driven bufferedamountlow flow control + Multi-Lane parallel pipes.
+   - Rarest-First pipeline, seeder piece prefetch, fastest-peer & Endgame mode.
    ========================================================================== */
 
 const PREFIX = 'dnu-filedrop-v1-';
 const DIRECT_OPFS_THRESHOLD = 32 * 1024 * 1024;
-const MAX_TOTAL_INFLIGHT = 6;
-const MAX_PEER_INFLIGHT = 2;
+const DIRECT_BLOCK_FALLBACK = 64 * 1024;
+const ICE_SERVERS = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' }
+];
 
 const ADJ = ['Xanh', 'Nhanh', 'Vui', 'Mèo', 'Hổ', 'Gấu', 'Cáo', 'Cú', 'Rồng', 'Sóc'];
 const NOUN = ['Lam', 'Cam', 'Ngọc', 'Bạc', 'Vàng', 'Đỏ', 'Lục', 'Tím', 'Hồng', 'Xám'];
@@ -73,6 +81,13 @@ export function getFileDropSwarmParam() {
     ihPrefix: mIh ? mIh[1].toLowerCase() : ''
   };
 }
+
+const storageBadgeLabel = (mode) => {
+  if (mode === 'source-file') return 'File gốc (Zero-RAM)';
+  if (mode === 'opfs-worker') return 'OPFS Sync Worker (Siêu tốc)';
+  if (mode === 'opfs') return 'OPFS Disk';
+  return 'RAM';
+};
 
 /* ---------------- HiDPI Visual Piece Map Canvas ---------------- */
 function PieceMapCanvas({ pieceCount, haveB64, inFlightList }) {
@@ -125,7 +140,7 @@ function PieceMapCanvas({ pieceCount, haveB64, inFlightList }) {
     <div className="ts-map-wrap">
       <canvas ref={canvasRef} className="ts-map-canvas" />
       <div className="ts-map-legend">
-        <span><i className="done" /> Đã xác thực & Seed</span>
+        <span><i className="done" /> Đã xác thực &amp; Seed</span>
         <span><i className="active" /> Đang tải</span>
         <span><i className="miss" /> Chưa có</span>
       </div>
@@ -148,6 +163,7 @@ function InlineQR({ url }) {
 export function FileDropStudio({ tool, onNotify }) {
   const initialSwarm = getFileDropSwarmParam();
   const [tab, setTab] = useState(() => (tool?.mode === 'torrent' || initialSwarm.code ? 'torrent' : 'direct'));
+  const [speedProfile, setSpeedProfile] = useState('turbo');
 
   const [myCode] = useState(
     () => sessionStorage.getItem('fd-code') || (() => { const c = randCode(); sessionStorage.setItem('fd-code', c); return c; })()
@@ -156,10 +172,10 @@ export function FileDropStudio({ tool, onNotify }) {
     () => `${ADJ[Math.floor(Math.random() * ADJ.length)]} ${NOUN[Math.floor(Math.random() * NOUN.length)]}`
   );
   const [status, setStatus] = useState('connecting');
-  const [peers, setPeers] = useState([]); // [{id, code, name, kind}]
+  const [peers, setPeers] = useState([]);
   const [joinInput, setJoinInput] = useState('');
   const [swarmJoinInput, setSwarmJoinInput] = useState('');
-  const [transfers, setTransfers] = useState([]); // Direct drop items
+  const [transfers, setTransfers] = useState([]);
   const [messages, setMessages] = useState([]);
   const [msgInput, setMsgInput] = useState('');
   const [qr, setQr] = useState('');
@@ -169,25 +185,31 @@ export function FileDropStudio({ tool, onNotify }) {
 
   // Torrent Swarm states
   const [opfsAvailable] = useState(() => isOpfsSupported());
-  const [hashProgress, setHashProgress] = useState(null); // { name, done, total }
-  const [swarms, setSwarms] = useState([]); // UI snapshot array
-  const [availableTorrents, setAvailableTorrents] = useState([]); // announced by connected peers
+  const [hashProgress, setHashProgress] = useState(null);
+  const [swarms, setSwarms] = useState([]);
+  const [availableTorrents, setAvailableTorrents] = useState([]);
   const [savedResumables, setSavedResumables] = useState(() => loadSavedSwarms());
   const [openQrId, setOpenQrId] = useState(null);
   const [swarmDropOver, setSwarmDropOver] = useState(false);
 
-  // Mutable P2P & Swarm refs (zero high-frequency re-renders)
+  // Mutable P2P & Swarm refs
   const peerRef = useRef(null);
-  const connsRef = useRef({}); // peerId -> DataConnection
+  const connsRef = useRef({}); // peerId -> primary DataConnection
+  const peerLanesRef = useRef(new Map()); // peerId -> DataConnection[]
   const peerMetaRef = useRef({}); // peerId -> {code, name, kind}
-  const incomingRef = useRef({}); // Direct drop incoming
-  const swarmsRef = useRef(new Map()); // infoHash -> runtime
+  const incomingRef = useRef({});
+  const swarmsRef = useRef(new Map());
   const uploadQueuesRef = useRef(new Map()); // peerId -> [{infoHash, index}]
-  const drainingPeersRef = useRef(new Set());
-  const cancelKeysRef = useRef(new Set()); // `${peerId}|${infoHash}|${index}`
-  const autoWantPeersRef = useRef(new Set()); // peerId whose announced swarms auto-start
+  const drainingLanesRef = useRef(new Set()); // laneKey
+  const cancelKeysRef = useRef(new Set());
+  const autoWantPeersRef = useRef(new Set());
   const ihFilterRef = useRef(initialSwarm.ihPrefix);
   const dirtyRef = useRef(false);
+  const speedProfileRef = useRef(speedProfile);
+
+  useEffect(() => {
+    speedProfileRef.current = speedProfile;
+  }, [speedProfile]);
 
   const shareLink = `${window.location.origin}${window.location.pathname}#/tool/filedrop-share?join=${myCode}`;
 
@@ -207,7 +229,44 @@ export function FileDropStudio({ tool, onNotify }) {
   const patchTransfer = (id, patch) =>
     setTransfers((list) => list.map((t) => (t.id === id ? { ...t, ...patch } : t)));
 
-  /* ---------------- Swarm UI Snapshot Sync (throttled) ---------------- */
+  /* ---------------- Raw Transport Primitives ---------------- */
+  const sendControl = useCallback((connOrPeerId, obj) => {
+    const conn = typeof connOrPeerId === 'string' ? connsRef.current[connOrPeerId] : connOrPeerId;
+    if (!conn?.open) return false;
+    const payload = JSON.stringify(obj);
+    try {
+      const dc = conn.dataChannel;
+      if (dc && dc.readyState === 'open') {
+        dc.send(payload);
+      } else {
+        conn.send(payload);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const sendRawBinary = useCallback(async (conn, u8) => {
+    if (!conn?.open) return false;
+    const dc = conn.dataChannel;
+    if (dc && dc.bufferedAmount >= 4 * 1024 * 1024) {
+      await waitForChannelDrain(dc, 4 * 1024 * 1024, 1024 * 1024);
+    }
+    if (!conn.open) return false;
+    try {
+      if (dc && dc.readyState === 'open') {
+        dc.send(u8);
+      } else {
+        conn.send(u8);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  /* ---------------- Swarm UI Snapshot Sync ---------------- */
   const syncSwarmsUI = useCallback(() => {
     const out = [];
     for (const s of swarmsRef.current.values()) {
@@ -216,17 +275,27 @@ export function FileDropStudio({ tool, onNotify }) {
       const doneBytes = isComplete ? s.meta.size : Math.min(s.meta.size, donePieces * s.meta.pieceSize);
       const remaining = Math.max(0, s.meta.size - doneBytes);
       const peerList = [];
+      let totalLanes = 0;
+      let bestBlock = 0;
+
       for (const [peerId, bf] of s.peerBitfields.entries()) {
         const pm = peerMetaRef.current[peerId] || { code: peerId.replace(PREFIX, ''), name: 'Peer' };
         const pDone = countPieces(bf, s.meta.pieceCount);
+        const lanes = (peerLanesRef.current.get(peerId) || []).filter((c) => c.open);
+        totalLanes += lanes.length;
+        if (lanes[0]) {
+          bestBlock = Math.max(bestBlock, getSafeBlockSize(lanes[0]));
+        }
         peerList.push({
           id: peerId,
           code: pm.code,
           name: pm.name,
           pct: Math.round((pDone / s.meta.pieceCount) * 100),
-          isSeeder: pDone >= s.meta.pieceCount
+          isSeeder: pDone >= s.meta.pieceCount,
+          lanes: lanes.length
         });
       }
+
       out.push({
         infoHash: s.meta.infoHash,
         meta: s.meta,
@@ -237,114 +306,179 @@ export function FileDropStudio({ tool, onNotify }) {
         isComplete,
         paused: s.paused,
         dlSpeed: s.dlSpeed,
+        peakDlSpeed: s.peakDlSpeed,
         ulSpeed: s.ulSpeed,
         eta: isComplete ? 0 : fmtEta(s.dlSpeed > 0 ? remaining / s.dlSpeed : 0),
         uploadedTotal: s.uploadedTotal,
         hashFails: s.hashFails,
+        endgame: s.endgame,
+        totalLanes,
+        blockSize: bestBlock || DIRECT_BLOCK_FALLBACK,
         haveB64: bitfieldToBase64(s.have),
         inFlightList: Array.from(s.inFlight.keys()),
-        peerList,
-        savedUrl: s.savedUrl
+        peerList
       });
     }
     setSwarms(out);
     dirtyRef.current = false;
   }, []);
 
-  /* ---------------- Rarest-First Multi-Peer Scheduler ---------------- */
+  /* ---------------- Rarest-First + Fastest-Peer + Endgame Scheduler ---------------- */
   const scheduleSwarm = useCallback((infoHash) => {
     const s = swarmsRef.current.get(infoHash);
     if (!s || s.paused) return;
-    if (countPieces(s.have, s.meta.pieceCount) >= s.meta.pieceCount) return;
+    const haveCount = countPieces(s.have, s.meta.pieceCount);
+    if (haveCount >= s.meta.pieceCount) return;
 
+    const prof = SPEED_PROFILES[speedProfileRef.current] || SPEED_PROFILES.turbo;
     const inFlightSet = new Set(s.inFlight.keys());
-    let totalInFlight = s.inFlight.size;
-    if (totalInFlight >= MAX_TOTAL_INFLIGHT) return;
+    const remainingCount = s.meta.pieceCount - haveCount - s.verifying.size;
 
+    const openPeerIds = Object.keys(connsRef.current).filter(
+      (pid) => connsRef.current[pid]?.open && s.peerBitfields.has(pid)
+    );
+    if (openPeerIds.length === 0) return;
+
+    s.endgame = remainingCount > 0 && remainingCount <= 3 && openPeerIds.length >= 2;
+
+    // Sort fastest peers first
+    openPeerIds.sort((a, b) => (s.peerDlRates.get(b) || 0) - (s.peerDlRates.get(a) || 0));
+
+    let totalInFlight = s.inFlight.size;
     const peerCounts = new Map();
     for (const entry of s.inFlight.values()) {
-      peerCounts.set(entry.peerId, (peerCounts.get(entry.peerId) || 0) + 1);
+      for (const pid of entry.peers) {
+        peerCounts.set(pid, (peerCounts.get(pid) || 0) + 1);
+      }
     }
 
-    for (const [peerId, conn] of Object.entries(connsRef.current)) {
-      if (!conn?.open || !s.peerBitfields.has(peerId)) continue;
+    for (const peerId of openPeerIds) {
       let pCount = peerCounts.get(peerId) || 0;
-      while (totalInFlight < MAX_TOTAL_INFLIGHT && pCount < MAX_PEER_INFLIGHT) {
-        const idx = selectNextPiece({
+      const batch = [];
+      while ((totalInFlight < prof.maxTotal || s.endgame) && pCount < prof.maxPerPeer) {
+        let idx = selectNextPiece({
           pieceCount: s.meta.pieceCount,
           have: s.have,
           inFlightSet,
+          verifyingSet: s.verifying,
           peerBitfields: s.peerBitfields,
-          targetPeerId: peerId
+          targetPeerId: peerId,
+          allowInFlight: false
         });
+        let isEndgameDup = false;
+        if (idx === -1 && s.endgame) {
+          idx = selectNextPiece({
+            pieceCount: s.meta.pieceCount,
+            have: s.have,
+            inFlightSet,
+            verifyingSet: s.verifying,
+            peerBitfields: s.peerBitfields,
+            targetPeerId: peerId,
+            allowInFlight: true
+          });
+          if (idx !== -1 && s.inFlight.get(idx)?.peers.has(peerId)) {
+            idx = -1;
+          } else if (idx !== -1) {
+            isEndgameDup = true;
+          }
+        }
         if (idx === -1) break;
+
         inFlightSet.add(idx);
-        s.inFlight.set(idx, {
-          peerId,
-          buf: null,
-          total: 0,
-          received: 0,
-          updatedAt: Date.now()
-        });
-        totalInFlight++;
+        const existing = s.inFlight.get(idx);
+        if (isEndgameDup && existing) {
+          existing.peers.add(peerId);
+        } else {
+          s.inFlight.set(idx, {
+            peerId,
+            peers: new Set([peerId]),
+            buf: null,
+            total: 0,
+            received: 0,
+            updatedAt: Date.now()
+          });
+          totalInFlight++;
+        }
         pCount++;
-        try {
-          conn.send({ type: 't-req', infoHash, index: idx });
-        } catch {
-          s.inFlight.delete(idx);
-          break;
+        batch.push(idx);
+      }
+
+      if (batch.length > 0) {
+        if (!sendControl(peerId, { type: 't-req-batch', infoHash, indices: batch })) {
+          for (const idx of batch) {
+            const entry = s.inFlight.get(idx);
+            if (entry) {
+              entry.peers.delete(peerId);
+              if (entry.peers.size === 0) s.inFlight.delete(idx);
+            }
+          }
         }
       }
-      if (totalInFlight >= MAX_TOTAL_INFLIGHT) break;
+      if (!s.endgame && totalInFlight >= prof.maxTotal) break;
     }
     dirtyRef.current = true;
-  }, []);
+  }, [sendControl]);
 
-  /* ---------------- Upload Queue Drain (with SCTP backpressure) ---------------- */
-  const drainUploadQueue = useCallback(async (conn) => {
+  /* ---------------- Multi-Lane Upload Striping + Prefetch ---------------- */
+  const drainLaneQueue = useCallback(async (conn) => {
     const peerId = conn.peer;
-    if (drainingPeersRef.current.has(peerId)) return;
-    drainingPeersRef.current.add(peerId);
+    const laneKey = `${peerId}:${conn.label || conn.connectionId || 'main'}`;
+    if (drainingLanesRef.current.has(laneKey)) return;
+    drainingLanesRef.current.add(laneKey);
 
+    let prefetched = null; // { infoHash, index, promise }
     try {
       const queue = uploadQueuesRef.current.get(peerId) || [];
       while (queue.length > 0 && conn.open) {
         const job = queue.shift();
         const s = swarmsRef.current.get(job.infoHash);
-        if (!s || s.paused || !hasPiece(s.have, job.index)) continue;
+        if (!s || s.paused || !hasPiece(s.have, job.index)) {
+          if (prefetched && prefetched.infoHash === job.infoHash && prefetched.index === job.index) {
+            prefetched = null;
+          }
+          continue;
+        }
 
         const key = `${peerId}|${job.infoHash}|${job.index}`;
         cancelKeysRef.current.delete(key);
 
         let fullBuf;
         try {
-          fullBuf = await s.store.readPiece(job.index, s.meta.size);
+          if (prefetched && prefetched.infoHash === job.infoHash && prefetched.index === job.index) {
+            fullBuf = await prefetched.promise;
+            prefetched = null;
+          } else {
+            fullBuf = await s.store.readPiece(job.index, s.meta.size);
+          }
         } catch {
+          prefetched = null;
           continue;
         }
 
+        // Prefetch next queued piece while streaming this piece over WebRTC
+        const nextJob = queue[0];
+        if (nextJob && !prefetched) {
+          const ns = swarmsRef.current.get(nextJob.infoHash);
+          if (ns && !ns.paused && hasPiece(ns.have, nextJob.index)) {
+            prefetched = {
+              infoHash: nextJob.infoHash,
+              index: nextJob.index,
+              promise: ns.store.readPiece(nextJob.index, ns.meta.size).catch(() => null)
+            };
+          }
+        }
+
         const total = fullBuf.byteLength;
+        const blockSize = getSafeBlockSize(conn);
+        const fullView = new Uint8Array(fullBuf);
         let offset = 0;
+
         while (offset < total && conn.open && !s.paused && !cancelKeysRef.current.has(key)) {
-          const dc = conn.dataChannel;
-          while (dc && dc.bufferedAmount > 1024 * 1024 && conn.open) {
-            await new Promise((r) => setTimeout(r, 20));
-          }
-          if (!conn.open) break;
-          const end = Math.min(total, offset + SUB_BLOCK);
-          const slice = fullBuf.slice(offset, end);
-          try {
-            conn.send({
-              type: 't-block',
-              infoHash: job.infoHash,
-              index: job.index,
-              offset,
-              total,
-              chunk: slice
-            });
-          } catch {
-            break;
-          }
+          const end = Math.min(total, offset + blockSize);
+          const frame = encodeBlockFrame(job.infoHash, job.index, offset, total, fullView.subarray(offset, end));
+          const ok = await sendRawBinary(conn, frame);
+          if (!ok) break;
+
           const len = end - offset;
           offset = end;
           s.ulWindow += len;
@@ -353,12 +487,59 @@ export function FileDropStudio({ tool, onNotify }) {
         }
       }
     } finally {
-      drainingPeersRef.current.delete(peerId);
+      drainingLanesRef.current.delete(laneKey);
     }
-  }, []);
+  }, [sendRawBinary]);
 
-  /* ---------------- Connect Peer Helper ---------------- */
+  const drainAllPeerLanes = useCallback((peerId) => {
+    const lanes = peerLanesRef.current.get(peerId) || [];
+    for (const lane of lanes) {
+      if (lane.open) drainLaneQueue(lane);
+    }
+  }, [drainLaneQueue]);
+
+  /* ---------------- Peer & Multi-Lane Connection Manager ---------------- */
   const wireConnRef = useRef(null);
+
+  const ensurePeerLanes = useCallback((peerId, desiredLanes) => {
+    if (!peerRef.current) return;
+    const remoteCode = peerId.replace(PREFIX, '');
+    if (myCode >= remoteCode) return; // Deterministic initiator avoids duplicate crossed lanes
+
+    const existing = peerLanesRef.current.get(peerId) || [];
+    const haveLabels = new Set(existing.map((c) => c.label));
+    for (let k = 1; k < desiredLanes; k++) {
+      const label = `dt-lane-${k}`;
+      if (!haveLabels.has(label)) {
+        const laneConn = peerRef.current.connect(peerId, {
+          label,
+          serialization: 'raw',
+          reliable: true
+        });
+        wireConnRef.current?.(laneConn);
+      }
+    }
+  }, [myCode]);
+
+  const changeSpeedProfile = useCallback((profileId) => {
+    const prof = SPEED_PROFILES[profileId] || SPEED_PROFILES.turbo;
+    setSpeedProfile(profileId);
+    speedProfileRef.current = profileId;
+    for (const [peerId, conn] of Object.entries(connsRef.current)) {
+      if (!conn?.open) continue;
+      const remoteCode = peerId.replace(PREFIX, '');
+      if (myCode < remoteCode) {
+        ensurePeerLanes(peerId, prof.lanes);
+      } else {
+        sendControl(conn, { type: 't-want-lanes', lanes: prof.lanes });
+      }
+    }
+    for (const s of swarmsRef.current.values()) {
+      scheduleSwarm(s.meta.infoHash);
+    }
+    syncSwarmsUI();
+    onNotify?.(`Đã chuyển chế độ ${prof.label}`);
+  }, [ensurePeerLanes, myCode, onNotify, scheduleSwarm, sendControl, syncSwarmsUI]);
 
   const connectTo = useCallback((rawCode, autoDownloadFromPeer = false) => {
     const clean = extractSixCode(rawCode);
@@ -376,20 +557,24 @@ export function FileDropStudio({ tool, onNotify }) {
       if (autoDownloadFromPeer) {
         for (const avail of availableTorrents) {
           if (avail.peerId === id && !swarmsRef.current.has(avail.infoHash)) {
-            connsRef.current[id].send({ type: 't-meta-req', infoHash: avail.infoHash });
+            sendControl(connsRef.current[id], { type: 't-meta-req', infoHash: avail.infoHash });
           }
         }
       }
       return;
     }
-    const conn = peerRef.current.connect(id, { reliable: true });
+    const conn = peerRef.current.connect(id, {
+      label: 'dt-main',
+      serialization: 'raw',
+      reliable: true
+    });
     wireConnRef.current?.(conn);
     setTimeout(() => {
       if (!connsRef.current[id]) {
         onNotify?.(`Không kết nối được tới ${clean}. Kiểm tra thiết bị kia đang mở FileDrop.`);
       }
     }, 9000);
-  }, [availableTorrents, myCode, onNotify]);
+  }, [availableTorrents, myCode, onNotify, sendControl]);
 
   /* ---------------- Start / Join Swarm Runtime ---------------- */
   const registerSwarm = useCallback(async (meta, { sourceFile = null, initialHave = null, seeders = [] } = {}) => {
@@ -406,28 +591,31 @@ export function FileDropStudio({ tool, onNotify }) {
       store,
       have,
       inFlight: new Map(),
+      verifying: new Set(),
       peerBitfields: new Map(),
+      peerDlRates: new Map(),
+      peerDlWindow: new Map(),
       knownSeeders: new Set([myCode, ...seeders]),
       paused: false,
+      endgame: false,
       dlWindow: 0,
       ulWindow: 0,
       dlSpeed: 0,
+      peakDlSpeed: 0,
       ulSpeed: 0,
       uploadedTotal: 0,
-      hashFails: 0,
-      savedUrl: null
+      hashFails: 0
     };
     swarmsRef.current.set(meta.infoHash, runtime);
     setAvailableTorrents((list) => list.filter((a) => a.infoHash !== meta.infoHash));
     saveSwarmProgress(meta, have, Array.from(runtime.knownSeeders));
     setSavedResumables(loadSavedSwarms());
 
-    // Announce & share bitfield with all open peers
     const bfB64 = bitfieldToBase64(have);
     const haveCount = countPieces(have, meta.pieceCount);
     for (const conn of Object.values(connsRef.current)) {
       if (!conn?.open) continue;
-      conn.send({
+      sendControl(conn, {
         type: 't-announce',
         infoHash: meta.infoHash,
         name: meta.name,
@@ -439,7 +627,7 @@ export function FileDropStudio({ tool, onNotify }) {
         haveCount
       });
       if (haveCount > 0) {
-        conn.send({
+        sendControl(conn, {
           type: 't-bitfield',
           infoHash: meta.infoHash,
           bitfieldB64: bfB64,
@@ -450,13 +638,102 @@ export function FileDropStudio({ tool, onNotify }) {
     syncSwarmsUI();
     scheduleSwarm(meta.infoHash);
     return runtime;
-  }, [myCode, myName, scheduleSwarm, syncSwarmsUI]);
+  }, [myCode, myName, scheduleSwarm, sendControl, syncSwarmsUI]);
 
-  /* ---------------- Incoming Protocol Handler ---------------- */
-  const handleData = useCallback(async (conn, data) => {
+  /* ---------------- Shared Binary Chunk Completion Handler ---------------- */
+  const handleBinaryPayload = useCallback(async (conn, frame) => {
+    if (frame.kind === 'file-chunk') {
+      const entry = incomingRef.current[frame.id];
+      if (!entry) return;
+      if (entry.store) {
+        await entry.store.writeAt(entry.received, frame.chunk);
+      } else {
+        entry.chunks.push(new Uint8Array(frame.chunk));
+      }
+      entry.received += frame.chunk.byteLength;
+      const secs = (performance.now() - entry.start) / 1000;
+      patchTransfer(frame.id, { done: entry.received, speed: secs > 0 ? entry.received / secs : 0 });
+      return;
+    }
+
+    if (frame.kind === 't-block') {
+      const s = swarmsRef.current.get(frame.infoHash);
+      if (!s) return;
+      const entry = s.inFlight.get(frame.index);
+      if (!entry) return;
+
+      if (!entry.buf) {
+        entry.buf = new Uint8Array(frame.total);
+        entry.total = frame.total;
+      }
+      if (frame.offset + frame.chunk.byteLength > entry.buf.byteLength) return;
+
+      entry.buf.set(frame.chunk, frame.offset);
+      entry.received += frame.chunk.byteLength;
+      entry.updatedAt = Date.now();
+      s.dlWindow += frame.chunk.byteLength;
+      s.peerDlWindow.set(conn.peer, (s.peerDlWindow.get(conn.peer) || 0) + frame.chunk.byteLength);
+      dirtyRef.current = true;
+
+      if (entry.received >= entry.total) {
+        const pieceBuf = entry.buf;
+        const otherPeers = Array.from(entry.peers).filter((pid) => pid !== conn.peer);
+        s.inFlight.delete(frame.index);
+        s.verifying.add(frame.index);
+
+        // Cancel endgame duplicates
+        for (const dupPeer of otherPeers) {
+          sendControl(dupPeer, { type: 't-cancel', infoHash: frame.infoHash, index: frame.index });
+        }
+
+        // Overlap network scheduling with off-thread SHA-256 verification + OPFS write
+        scheduleSwarm(frame.infoHash);
+
+        try {
+          const valid = await s.store.writeVerifiedPiece(
+            frame.index,
+            pieceBuf,
+            s.meta.pieceHashes[frame.index]
+          );
+          s.verifying.delete(frame.index);
+
+          if (valid) {
+            setPiece(s.have, frame.index);
+            const doneNow = countPieces(s.have, s.meta.pieceCount);
+            if (doneNow % 8 === 0 || doneNow >= s.meta.pieceCount) {
+              saveSwarmProgress(s.meta, s.have, Array.from(s.knownSeeders));
+              setSavedResumables(loadSavedSwarms());
+            }
+            for (const c of Object.values(connsRef.current)) {
+              if (c?.open) {
+                sendControl(c, { type: 't-have', infoHash: frame.infoHash, index: frame.index, senderCode: myCode });
+              }
+            }
+            if (doneNow >= s.meta.pieceCount) {
+              await s.store.seal();
+              s.endgame = false;
+              saveSwarmProgress(s.meta, s.have, Array.from(s.knownSeeders));
+              onNotify?.(`Torrent hoàn tất & đang Seed: "${s.meta.name}"`);
+              syncSwarmsUI();
+            } else {
+              scheduleSwarm(frame.infoHash);
+            }
+          } else {
+            s.hashFails += 1;
+            scheduleSwarm(frame.infoHash);
+          }
+        } catch {
+          s.verifying.delete(frame.index);
+          scheduleSwarm(frame.infoHash);
+        }
+      }
+    }
+  }, [myCode, onNotify, scheduleSwarm, sendControl, syncSwarmsUI]);
+
+  /* ---------------- Control Message Handler ---------------- */
+  const handleControl = useCallback(async (conn, data) => {
     if (!data || typeof data !== 'object' || !data.type) return;
 
-    // 1. Direct Drop & Presence messages
     if (data.type === 'hello') {
       const code = conn.peer.replace(PREFIX, '');
       peerMetaRef.current[conn.peer] = { code, name: data.name, kind: data.kind };
@@ -468,10 +745,14 @@ export function FileDropStudio({ tool, onNotify }) {
       onNotify?.(`Tin nhắn mới từ ${data.name}`);
       return;
     }
+    if (data.type === 't-want-lanes' && typeof data.lanes === 'number') {
+      ensurePeerLanes(conn.peer, Math.min(4, Math.max(1, data.lanes)));
+      return;
+    }
     if (data.type === 'file-meta') {
       let store = null;
       if (data.size > DIRECT_OPFS_THRESHOLD) {
-        store = new PieceStore(data.id, SUB_BLOCK);
+        store = new PieceStore(data.id, DIRECT_BLOCK_FALLBACK);
         await store.init();
       }
       incomingRef.current[data.id] = { meta: data, chunks: [], store, received: 0, start: performance.now() };
@@ -482,48 +763,35 @@ export function FileDropStudio({ tool, onNotify }) {
       return;
     }
     if (data.type === 'file-chunk') {
-      const entry = incomingRef.current[data.id];
-      if (!entry) return;
-      if (entry.store) {
-        await entry.store.writeAt(entry.received, data.chunk);
-      } else {
-        entry.chunks.push(data.chunk);
-      }
-      entry.received += data.chunk.byteLength;
-      const secs = (performance.now() - entry.start) / 1000;
-      patchTransfer(data.id, { done: entry.received, speed: secs > 0 ? entry.received / secs : 0 });
+      await handleBinaryPayload(conn, { kind: 'file-chunk', id: data.id, chunk: new Uint8Array(data.chunk) });
       return;
     }
     if (data.type === 'file-end') {
       const entry = incomingRef.current[data.id];
       if (!entry) return;
-      let fileOrBlob;
-      if (entry.store) {
-        fileOrBlob = await entry.store.exportFile(entry.meta.name, entry.meta.mime || 'application/octet-stream');
-      } else {
-        fileOrBlob = new Blob(entry.chunks, { type: entry.meta.mime || 'application/octet-stream' });
-      }
+      const fileOrBlob = entry.store
+        ? await entry.store.exportFile(entry.meta.name, entry.meta.mime || 'application/octet-stream')
+        : new Blob(entry.chunks, { type: entry.meta.mime || 'application/octet-stream' });
       patchTransfer(data.id, { done: entry.meta.size, url: URL.createObjectURL(fileOrBlob) });
       delete incomingRef.current[data.id];
       onNotify?.(`Đã nhận "${entry.meta.name}"`);
       return;
     }
 
-    // 2. Torrent Swarm Wire Protocol
+    // Torrent Control Protocol
     if (data.type === 't-announce') {
       const existing = swarmsRef.current.get(data.infoHash);
       if (existing) {
         existing.knownSeeders.add(data.senderCode);
-        const myHaveCount = countPieces(existing.have, existing.meta.pieceCount);
-        if (myHaveCount > 0) {
-          conn.send({ type: 't-bitfield', infoHash: data.infoHash, bitfieldB64: bitfieldToBase64(existing.have), senderCode: myCode });
+        if (countPieces(existing.have, existing.meta.pieceCount) > 0) {
+          sendControl(conn, { type: 't-bitfield', infoHash: data.infoHash, bitfieldB64: bitfieldToBase64(existing.have), senderCode: myCode });
         }
         return;
       }
       const saved = loadSavedSwarms().find((x) => x.meta?.infoHash === data.infoHash);
       const matchesFilter = ihFilterRef.current && data.infoHash.startsWith(ihFilterRef.current);
       if (saved || matchesFilter || autoWantPeersRef.current.has(conn.peer)) {
-        conn.send({ type: 't-meta-req', infoHash: data.infoHash });
+        sendControl(conn, { type: 't-meta-req', infoHash: data.infoHash });
       } else {
         setAvailableTorrents((list) => [
           ...list.filter((a) => a.infoHash !== data.infoHash),
@@ -544,10 +812,9 @@ export function FileDropStudio({ tool, onNotify }) {
     if (data.type === 't-meta-req') {
       const s = swarmsRef.current.get(data.infoHash);
       if (!s) return;
-      conn.send({ type: 't-meta-res', meta: s.meta, seeders: Array.from(s.knownSeeders) });
-      const haveCnt = countPieces(s.have, s.meta.pieceCount);
-      if (haveCnt > 0) {
-        conn.send({ type: 't-bitfield', infoHash: s.meta.infoHash, bitfieldB64: bitfieldToBase64(s.have), senderCode: myCode });
+      sendControl(conn, { type: 't-meta-res', meta: s.meta, seeders: Array.from(s.knownSeeders) });
+      if (countPieces(s.have, s.meta.pieceCount) > 0) {
+        sendControl(conn, { type: 't-bitfield', infoHash: s.meta.infoHash, bitfieldB64: bitfieldToBase64(s.have), senderCode: myCode });
       }
       return;
     }
@@ -556,14 +823,13 @@ export function FileDropStudio({ tool, onNotify }) {
       const saved = loadSavedSwarms().find((x) => x.meta?.infoHash === data.meta.infoHash);
       const initHave = saved ? base64ToBitfield(saved.haveB64, data.meta.pieceCount) : null;
       const s = await registerSwarm(data.meta, { initialHave: initHave, seeders: data.seeders || [] });
-      // Auto-connect PEX seeders if helpful
       (data.seeders || []).forEach((code) => {
         if (code && code !== myCode && Object.keys(connsRef.current).length < 8 && !connsRef.current[PREFIX + code]) {
           connectTo(code, true);
         }
       });
       if (countPieces(s.have, s.meta.pieceCount) > 0) {
-        conn.send({ type: 't-bitfield', infoHash: s.meta.infoHash, bitfieldB64: bitfieldToBase64(s.have), senderCode: myCode });
+        sendControl(conn, { type: 't-bitfield', infoHash: s.meta.infoHash, bitfieldB64: bitfieldToBase64(s.have), senderCode: myCode });
       }
       return;
     }
@@ -601,13 +867,16 @@ export function FileDropStudio({ tool, onNotify }) {
       return;
     }
 
-    if (data.type === 't-req') {
+    if (data.type === 't-req' || data.type === 't-req-batch') {
+      const indices = data.type === 't-req-batch' ? data.indices : [data.index];
       const q = uploadQueuesRef.current.get(conn.peer) || [];
-      if (!q.some((j) => j.infoHash === data.infoHash && j.index === data.index)) {
-        q.push({ infoHash: data.infoHash, index: data.index });
-        uploadQueuesRef.current.set(conn.peer, q);
+      for (const idx of indices) {
+        if (!q.some((j) => j.infoHash === data.infoHash && j.index === idx)) {
+          q.push({ infoHash: data.infoHash, index: idx });
+        }
       }
-      drainUploadQueue(conn);
+      uploadQueuesRef.current.set(conn.peer, q);
+      drainAllPeerLanes(conn.peer);
       return;
     }
 
@@ -620,96 +889,99 @@ export function FileDropStudio({ tool, onNotify }) {
         );
       }
       cancelKeysRef.current.add(`${conn.peer}|${data.infoHash}|${data.index}`);
-      return;
     }
+  }, [connectTo, drainAllPeerLanes, ensurePeerLanes, handleBinaryPayload, myCode, onNotify, registerSwarm, scheduleSwarm, sendControl]);
 
-    if (data.type === 't-block') {
-      const s = swarmsRef.current.get(data.infoHash);
-      if (!s) return;
-      const entry = s.inFlight.get(data.index);
-      if (!entry) return;
-      if (!entry.buf) {
-        entry.buf = new Uint8Array(data.total);
-        entry.total = data.total;
-      }
-      const bytes = new Uint8Array(data.chunk);
-      entry.buf.set(bytes, data.offset);
-      entry.received += bytes.byteLength;
-      entry.updatedAt = Date.now();
-      s.dlWindow += bytes.byteLength;
-      dirtyRef.current = true;
-
-      if (entry.received >= entry.total) {
-        const pieceBuf = entry.buf;
-        try {
-          const digest = await sha256Hex(pieceBuf, 32);
-          if (digest === s.meta.pieceHashes[data.index]) {
-            s.inFlight.delete(data.index);
-            await s.store.writePiece(data.index, pieceBuf);
-            setPiece(s.have, data.index);
-            const doneNow = countPieces(s.have, s.meta.pieceCount);
-            if (doneNow % 8 === 0 || doneNow >= s.meta.pieceCount) {
-              saveSwarmProgress(s.meta, s.have, Array.from(s.knownSeeders));
-              setSavedResumables(loadSavedSwarms());
-            }
-            for (const c of Object.values(connsRef.current)) {
-              if (c?.open) {
-                c.send({ type: 't-have', infoHash: data.infoHash, index: data.index, senderCode: myCode });
-              }
-            }
-            if (doneNow >= s.meta.pieceCount) {
-              onNotify?.(`Torrent hoàn tất & đang Seed: "${s.meta.name}"`);
-              syncSwarmsUI();
-            } else {
-              scheduleSwarm(data.infoHash);
-            }
-          } else {
-            s.hashFails += 1;
-            s.inFlight.delete(data.index);
-            scheduleSwarm(data.infoHash);
-          }
-        } catch {
-          s.inFlight.delete(data.index);
-        }
-      }
-    }
-  }, [connectTo, drainUploadQueue, myCode, onNotify, registerSwarm, scheduleSwarm, syncSwarmsUI]);
-
+  /* ---------------- DataConnection Wiring (Raw String + Binary) ---------------- */
   const wireConn = useCallback((conn) => {
-    conn.on('open', () => {
-      connsRef.current[conn.peer] = conn;
-      conn.send({ type: 'hello', name: myName, kind: deviceKind() });
-
-      // Share PEX + announce active torrents
-      const peerCodes = Object.keys(connsRef.current).map((id) => id.replace(PREFIX, ''));
-      if (peerCodes.length > 0) {
-        conn.send({ type: 't-pex', peerCodes });
+    let opened = false;
+    const onOpen = () => {
+      if (opened) return;
+      opened = true;
+      if (conn.dataChannel) conn.dataChannel.binaryType = 'arraybuffer';
+      const lanes = peerLanesRef.current.get(conn.peer) || [];
+      if (!lanes.includes(conn)) {
+        lanes.push(conn);
+        peerLanesRef.current.set(conn.peer, lanes);
       }
-      for (const s of swarmsRef.current.values()) {
-        const haveCnt = countPieces(s.have, s.meta.pieceCount);
-        conn.send({
-          type: 't-announce',
-          infoHash: s.meta.infoHash,
-          name: s.meta.name,
-          size: s.meta.size,
-          pieceSize: s.meta.pieceSize,
-          pieceCount: s.meta.pieceCount,
-          senderCode: myCode,
-          senderName: myName,
-          haveCount: haveCnt
-        });
-        if (haveCnt > 0) {
-          conn.send({
-            type: 't-bitfield',
-            infoHash: s.meta.infoHash,
-            bitfieldB64: bitfieldToBase64(s.have),
-            senderCode: myCode
-          });
+
+      const isPrimary = conn.label === 'dt-main' || !connsRef.current[conn.peer]?.open;
+      if (isPrimary) {
+        connsRef.current[conn.peer] = conn;
+        sendControl(conn, { type: 'hello', name: myName, kind: deviceKind() });
+
+        const peerCodes = Object.keys(connsRef.current).map((id) => id.replace(PREFIX, ''));
+        if (peerCodes.length > 0) {
+          sendControl(conn, { type: 't-pex', peerCodes });
         }
+        for (const s of swarmsRef.current.values()) {
+          const haveCnt = countPieces(s.have, s.meta.pieceCount);
+          sendControl(conn, {
+            type: 't-announce',
+            infoHash: s.meta.infoHash,
+            name: s.meta.name,
+            size: s.meta.size,
+            pieceSize: s.meta.pieceSize,
+            pieceCount: s.meta.pieceCount,
+            senderCode: myCode,
+            senderName: myName,
+            haveCount: haveCnt
+          });
+          if (haveCnt > 0) {
+            sendControl(conn, {
+              type: 't-bitfield',
+              infoHash: s.meta.infoHash,
+              bitfieldB64: bitfieldToBase64(s.have),
+              senderCode: myCode
+            });
+          }
+        }
+        const prof = SPEED_PROFILES[speedProfileRef.current] || SPEED_PROFILES.turbo;
+        ensurePeerLanes(conn.peer, prof.lanes);
+      }
+      drainLaneQueue(conn);
+      dirtyRef.current = true;
+    };
+
+    if (conn.open) onOpen();
+    conn.on('open', onOpen);
+
+    conn.on('data', async (raw) => {
+      if (typeof raw === 'string') {
+        try {
+          await handleControl(conn, JSON.parse(raw));
+        } catch {
+          // ignore malformed control JSON
+        }
+        return;
+      }
+      if (typeof Blob !== 'undefined' && raw instanceof Blob) {
+        const frame = decodeBinaryFrame(await raw.arrayBuffer());
+        if (frame) await handleBinaryPayload(conn, frame);
+        return;
+      }
+      if (raw instanceof ArrayBuffer || ArrayBuffer.isView(raw)) {
+        const frame = decodeBinaryFrame(raw);
+        if (frame) await handleBinaryPayload(conn, frame);
+        return;
+      }
+      if (raw && typeof raw === 'object' && raw.type) {
+        await handleControl(conn, raw);
       }
     });
-    conn.on('data', (d) => handleData(conn, d));
+
     const drop = () => {
+      const remaining = (peerLanesRef.current.get(conn.peer) || []).filter((c) => c !== conn && c.open);
+      if (remaining.length > 0) {
+        peerLanesRef.current.set(conn.peer, remaining);
+        if (connsRef.current[conn.peer] === conn) {
+          connsRef.current[conn.peer] = remaining[0];
+        }
+        dirtyRef.current = true;
+        return;
+      }
+
+      peerLanesRef.current.delete(conn.peer);
       delete connsRef.current[conn.peer];
       delete peerMetaRef.current[conn.peer];
       uploadQueuesRef.current.delete(conn.peer);
@@ -718,23 +990,28 @@ export function FileDropStudio({ tool, onNotify }) {
       for (const s of swarmsRef.current.values()) {
         s.peerBitfields.delete(conn.peer);
         for (const [idx, entry] of s.inFlight.entries()) {
-          if (entry.peerId === conn.peer) s.inFlight.delete(idx);
+          entry.peers.delete(conn.peer);
+          if (entry.peers.size === 0) s.inFlight.delete(idx);
         }
         scheduleSwarm(s.meta.infoHash);
       }
       dirtyRef.current = true;
     };
+
     conn.on('close', drop);
     conn.on('error', drop);
-  }, [handleData, myCode, myName, scheduleSwarm]);
+  }, [drainLaneQueue, ensurePeerLanes, handleBinaryPayload, handleControl, myCode, myName, scheduleSwarm, sendControl]);
 
   useEffect(() => {
     wireConnRef.current = wireConn;
   }, [wireConn]);
 
-  /* ---------------- Init PeerJS ---------------- */
+  /* ---------------- Init PeerJS with Redundant Fast STUN ---------------- */
   useEffect(() => {
-    const peer = new Peer(PREFIX + myCode, { debug: 0 });
+    const peer = new Peer(PREFIX + myCode, {
+      debug: 0,
+      config: { iceServers: ICE_SERVERS }
+    });
     peerRef.current = peer;
     peer.on('open', () => {
       setStatus('online');
@@ -774,13 +1051,21 @@ export function FileDropStudio({ tool, onNotify }) {
       for (const s of swarmsRef.current.values()) {
         s.dlSpeed = s.dlSpeed === 0 ? s.dlWindow : s.dlSpeed * 0.4 + s.dlWindow * 0.6;
         s.ulSpeed = s.ulSpeed === 0 ? s.ulWindow : s.ulSpeed * 0.4 + s.ulWindow * 0.6;
+        if (s.dlSpeed > s.peakDlSpeed) s.peakDlSpeed = s.dlSpeed;
         if (s.dlWindow === 0 && s.dlSpeed < 1024) s.dlSpeed = 0;
         if (s.ulWindow === 0 && s.ulSpeed < 1024) s.ulSpeed = 0;
         s.dlWindow = 0;
         s.ulWindow = 0;
 
+        for (const [pid, wBytes] of s.peerDlWindow.entries()) {
+          const prev = s.peerDlRates.get(pid) || 0;
+          s.peerDlRates.set(pid, prev * 0.4 + wBytes * 0.6);
+        }
+        s.peerDlWindow.clear();
+
         for (const [idx, entry] of s.inFlight.entries()) {
-          if (!connsRef.current[entry.peerId]?.open || now - entry.updatedAt > 12000) {
+          const alive = Array.from(entry.peers).some((pid) => connsRef.current[pid]?.open);
+          if (!alive || now - entry.updatedAt > 12000) {
             s.inFlight.delete(idx);
           }
         }
@@ -797,33 +1082,32 @@ export function FileDropStudio({ tool, onNotify }) {
     };
   }, [scheduleSwarm, syncSwarmsUI]);
 
-  /* ---------------- Direct Drop Sender ---------------- */
+  /* ---------------- High-Speed Direct Drop Sender (Raw Binary) ---------------- */
   const sendFiles = async (peerId, fileList) => {
     const conn = connsRef.current[peerId];
-    if (!conn) return;
+    if (!conn?.open) return;
     const files = Array.from(fileList);
     if (files.some((f) => f.size > 50 * 1024 * 1024)) {
       setDirectLargeTip(true);
     }
+    const blockSize = getSafeBlockSize(conn);
     for (const file of files) {
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const peerName = peerMetaRef.current[peerId]?.name || 'Thiết bị';
       setTransfers((t) => [{ id, dir: 'out', name: file.name, size: file.size, done: 0, peerName, url: null, speed: 0 }, ...t]);
-      conn.send({ type: 'file-meta', id, name: file.name, size: file.size, mime: file.type, from: myName });
+      sendControl(conn, { type: 'file-meta', id, name: file.name, size: file.size, mime: file.type, from: myName });
       const start = performance.now();
       let offset = 0;
-      while (offset < file.size) {
-        const dc = conn.dataChannel;
-        while (dc && dc.bufferedAmount > 8 * SUB_BLOCK * 16) {
-          await new Promise((r) => setTimeout(r, 25));
-        }
-        const buf = await file.slice(offset, offset + SUB_BLOCK).arrayBuffer();
-        conn.send({ type: 'file-chunk', id, chunk: buf });
+      while (offset < file.size && conn.open) {
+        const buf = await file.slice(offset, offset + blockSize).arrayBuffer();
+        const frame = encodeDirectChunkFrame(id, new Uint8Array(buf));
+        const ok = await sendRawBinary(conn, frame);
+        if (!ok) break;
         offset += buf.byteLength;
         const secs = (performance.now() - start) / 1000;
         patchTransfer(id, { done: offset, speed: secs > 0 ? offset / secs : 0 });
       }
-      conn.send({ type: 'file-end', id });
+      sendControl(conn, { type: 'file-end', id });
     }
   };
 
@@ -875,16 +1159,18 @@ export function FileDropStudio({ tool, onNotify }) {
     onNotify?.(`Đã khôi phục "${entry.meta.name}" từ đĩa OPFS`);
   };
 
-  const togglePauseSwarm = (infoHash) => {
+  const togglePauseSwarm = async (infoHash) => {
     const s = swarmsRef.current.get(infoHash);
     if (!s) return;
     s.paused = !s.paused;
     if (s.paused) {
       for (const [idx, entry] of s.inFlight.entries()) {
-        const c = connsRef.current[entry.peerId];
-        if (c?.open) c.send({ type: 't-cancel', infoHash, index: idx });
+        for (const pid of entry.peers) {
+          sendControl(pid, { type: 't-cancel', infoHash, index: idx });
+        }
       }
       s.inFlight.clear();
+      await s.store.seal().catch(() => {});
     } else {
       scheduleSwarm(infoHash);
     }
@@ -895,8 +1181,9 @@ export function FileDropStudio({ tool, onNotify }) {
     const s = swarmsRef.current.get(infoHash);
     if (s) {
       for (const [idx, entry] of s.inFlight.entries()) {
-        const c = connsRef.current[entry.peerId];
-        if (c?.open) c.send({ type: 't-cancel', infoHash, index: idx });
+        for (const pid of entry.peers) {
+          sendControl(pid, { type: 't-cancel', infoHash, index: idx });
+        }
       }
       await s.store.cleanup();
       swarmsRef.current.delete(infoHash);
@@ -924,9 +1211,9 @@ export function FileDropStudio({ tool, onNotify }) {
     e.preventDefault();
     const text = msgInput.trim();
     if (!text) return;
-    const open = Object.values(connsRef.current);
+    const open = Object.values(connsRef.current).filter((c) => c?.open);
     if (!open.length) { onNotify?.('Chưa có thiết bị nào kết nối'); return; }
-    open.forEach((c) => c.send({ type: 'msg', text, name: myName }));
+    open.forEach((c) => sendControl(c, { type: 'msg', text, name: myName }));
     setMessages((m) => [...m, { from: 'Bạn', text, at: Date.now(), mine: true }]);
     setMsgInput('');
   };
@@ -962,13 +1249,27 @@ export function FileDropStudio({ tool, onNotify }) {
         </div>
 
         <div className="ts-badges-row">
+          <div className="ts-speed-switcher" role="group" aria-label="Chế độ tăng tốc WebRTC">
+            <Zap size={13} />
+            {Object.values(SPEED_PROFILES).map((prof) => (
+              <button
+                key={prof.id}
+                type="button"
+                className={`ts-speed-btn ${speedProfile === prof.id ? 'active' : ''}`}
+                onClick={() => changeSpeedProfile(prof.id)}
+              >
+                {prof.label}
+              </button>
+            ))}
+          </div>
+
           <span className={`fd-status fd-${status}`}>
             {status === 'online' ? <Wifi size={13} /> : <WifiOff size={13} />}
             <span>{status === 'online' ? `Trực tuyến · ${myCode}` : status === 'error' ? 'Lỗi máy chủ bắt tay' : 'Đang kết nối...'}</span>
           </span>
-          <span className={`ts-opfs-badge ${opfsAvailable ? 'ok' : ''}`} title="Origin Private File System ghi đĩa trực tiếp tránh tràn RAM">
+          <span className={`ts-opfs-badge ${opfsAvailable ? 'ok' : ''}`} title="OPFS SyncAccessHandle ghi đĩa O(1) không nghẽn">
             <HardDrive size={13} />
-            <span>{opfsAvailable ? 'OPFS Disk (hỗ trợ đa GB)' : 'Chế độ RAM'}</span>
+            <span>{opfsAvailable ? 'OPFS Sync Worker (Siêu tốc)' : 'Chế độ RAM'}</span>
           </span>
         </div>
       </div>
@@ -1064,7 +1365,7 @@ export function FileDropStudio({ tool, onNotify }) {
               {transfers.length > 0 && <button type="button" className="btn-secondary btn-sm" onClick={() => setTransfers([])}><RefreshCw size={13} /> Xoá</button>}
             </div>
             {transfers.length === 0 ? (
-              <p className="fd-hint"><ShieldCheck size={14} /> File được gửi trực tiếp giữa hai trình duyệt (WebRTC, mã hoá DTLS) — không lưu trên máy chủ nào.</p>
+              <p className="fd-hint"><ShieldCheck size={14} /> File được gửi trực tiếp bằng Raw Binary DataChannel — tốc độ tối đa, không qua server.</p>
             ) : (
               <ul className="fd-transfer-list">
                 {transfers.map((t) => {
@@ -1126,7 +1427,7 @@ export function FileDropStudio({ tool, onNotify }) {
               />
               <span className="ts-seed-icon"><FolderUp size={24} /></span>
               <strong>Thả file nặng (phim, ISO, ZIP hàng GB) để tạo Torrent &amp; Seed</strong>
-              <span className="fd-hint">Tự chia mảnh 256 KB – 2 MB kèm mã băm SHA-256; không upload lên server, chỉ giữ tham chiếu file gốc.</span>
+              <span className="fd-hint">Chia mảnh 256 KB – 4 MB (băm song song SHA-256), truyền đa luồng Raw WebRTC &amp; ghi đĩa OPFS Sync Worker.</span>
               <span className="btn-primary btn-sm">Chọn file để Seed</span>
             </label>
 
@@ -1178,7 +1479,7 @@ export function FileDropStudio({ tool, onNotify }) {
           {hashProgress && (
             <div className="ts-hashing-bar">
               <div className="ts-hashing-head">
-                <span>Đang chia mảnh &amp; tính SHA-256 cho <strong>{hashProgress.name}</strong></span>
+                <span>Đang chia mảnh &amp; băm song song SHA-256 cho <strong>{hashProgress.name}</strong></span>
                 <span className="mono-text">{hashProgress.done} / {hashProgress.total} mảnh</span>
               </div>
               <div className="fd-bar">
@@ -1205,7 +1506,7 @@ export function FileDropStudio({ tool, onNotify }) {
                     <button
                       type="button"
                       className="btn-primary btn-sm"
-                      onClick={() => connsRef.current[a.peerId]?.send({ type: 't-meta-req', infoHash: a.infoHash })}
+                      onClick={() => sendControl(a.peerId, { type: 't-meta-req', infoHash: a.infoHash })}
                     >
                       <Download size={14} /> Tải về Swarm
                     </button>
@@ -1267,25 +1568,23 @@ export function FileDropStudio({ tool, onNotify }) {
                     <div className="ts-card-top">
                       <div className="ts-file-info">
                         <span className={`ts-state ${sw.paused ? 'paused' : sw.isComplete ? 'seeding' : 'dl'}`}>
-                          {sw.paused ? 'Tạm dừng' : sw.isComplete ? 'Đang Seed' : 'Đang tải'}
+                          {sw.paused ? 'Tạm dừng' : sw.isComplete ? 'Đang Seed' : sw.endgame ? 'Endgame' : 'Đang tải'}
                         </span>
                         <h4 title={sw.meta.name}>{sw.meta.name}</h4>
                         <span className="ts-ih mono-text">#{sw.infoHash.slice(0, 10)}</span>
                       </div>
                       <div className="ts-storage-pill">
                         <HardDrive size={12} />
-                        <span>
-                          {sw.storageMode === 'source-file' ? 'File gốc (Zero-RAM)' : sw.storageMode === 'opfs' ? 'OPFS Disk' : 'RAM'}
-                        </span>
+                        <span>{storageBadgeLabel(sw.storageMode)}</span>
                       </div>
                     </div>
 
                     <div className="ts-metrics">
                       <span><b>{sw.pct.toFixed(1)}%</b> ({sw.donePieces}/{sw.meta.pieceCount} mảnh · {fmtBytes(sw.meta.pieceSize)}/mảnh)</span>
-                      <span><ArrowDown size={13} /> {fmtBytes(sw.dlSpeed)}/s</span>
+                      <span><ArrowDown size={13} /> <b>{fmtBytes(sw.dlSpeed)}/s</b>{sw.peakDlSpeed > 0 ? ` (Đỉnh ${fmtBytes(sw.peakDlSpeed)}/s)` : ''}</span>
                       <span><ArrowUp size={13} /> {fmtBytes(sw.ulSpeed)}/s</span>
                       <span>ETA: <b>{sw.isComplete ? 'Xong' : sw.eta}</b></span>
-                      <span><Users size={13} /> {sw.peerList.length} peer ({seedersCount} seeder)</span>
+                      <span><Users size={13} /> {sw.peerList.length} peer ({seedersCount} seeder · {sw.totalLanes} luồng · Raw {Math.round(sw.blockSize / 1024)} KB)</span>
                       <span>Ratio: <b>{ratio}</b></span>
                       <span className="ts-sha">
                         <CheckCircle2 size={13} /> SHA-256 OK{sw.hashFails > 0 ? ` (${sw.hashFails} lỗi tải lại)` : ''}
@@ -1302,7 +1601,7 @@ export function FileDropStudio({ tool, onNotify }) {
                       <div className="ts-peer-chips">
                         {sw.peerList.map((p) => (
                           <span key={p.id} className={`ts-peer-chip ${p.isSeeder ? 'seed' : ''}`}>
-                            {p.name} ({p.code}) · {p.pct}%
+                            {p.name} ({p.code}) · {p.pct}% · {p.lanes} luồng
                           </span>
                         ))}
                       </div>
@@ -1360,7 +1659,7 @@ export function FileDropStudio({ tool, onNotify }) {
                         <InlineQR url={swarmLink} />
                         <div>
                           <strong>Quét QR hoặc gửi mã {myCode}</strong>
-                          <p className="fd-hint">Mọi thiết bị tải được mảnh nào sẽ tự động Seed mảnh đó cho các thiết bị khác trong cùng Swarm.</p>
+                          <p className="fd-hint">Mọi thiết bị tải được mảnh nào sẽ tự động Seed song song đa luồng cho các thiết bị khác trong Swarm.</p>
                         </div>
                       </div>
                     )}
