@@ -573,8 +573,9 @@ export const TOOLS = [
     desc: 'Chọn nhiều tệp tin bất kỳ từ máy tính để đóng gói và nén thành một file .ZIP duy nhất.'
   },
 
-  // ================= FILES (FileDrop clone) =================
-  { id: 'filedrop-share', name: 'FileDrop — Gửi file P2P', nameEn: 'FileDrop', category: 'files', engine: 'filedrop', mode: 'share', icon: 'Send', featured: true, badge: 'MỚI', desc: 'Gửi & nhận file mọi kích thước trực tiếp giữa 2 thiết bị qua WebRTC, kết nối bằng link/QR/mã 6 ký tự, không qua máy chủ.' },
+  // ================= FILES (FileDrop + Torrent Swarm P2P) =================
+  { id: 'filedrop-share', name: 'FileDrop — Gửi file P2P', nameEn: 'FileDrop', category: 'files', engine: 'filedrop', mode: 'share', icon: 'Send', featured: true, badge: 'P2P', desc: 'Gửi & nhận file trực tiếp 1-1 qua WebRTC hoặc chuyển sang Torrent Swarm P2P cho file nhiều GB; kết nối bằng link/QR/mã 6 ký tự.' },
+  { id: 'filedrop-torrent', name: 'Torrent Swarm P2P (File nặng)', nameEn: 'Torrent Swarm', category: 'files', engine: 'filedrop', mode: 'torrent', icon: 'Share2', featured: true, badge: 'TORRENT', desc: 'Truyền file nhiều GB theo chuẩn Torrent WebRTC: chia mảnh SHA-256, ghi thẳng đĩa OPFS, tải đa nguồn & tự Seed lại, hỗ trợ Pause/Resume.' },
   { id: 'file-inspector', name: 'Soi File & Magic Bytes', nameEn: 'File Inspector', category: 'files', engine: 'utility', mode: 'inspector', icon: 'FileSearch', desc: 'Nhận diện loại file thật từ chữ ký nhị phân, xem hex dump, entropy và checksum SHA-256.' },
 
   // ================= IMAGES =================

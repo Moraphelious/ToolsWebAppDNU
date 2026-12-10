@@ -28,7 +28,7 @@ const UtilityJellyStudio = named(() => import('./components/tools/UtilityJellySt
 
 /* Thứ tự nhóm trên sidebar (giống Jellykit) */
 const SIDEBAR_ORDER = ['files', 'shortlink', 'video', 'audio', 'images', 'pdf', 'data', 'developer', 'text', 'design', 'utilities', 'converter'];
-const QUICK_ACTIONS = ['filedrop-share', 'video-editor', 'vmix-live-studio', 'image-compressor', 'pdf-merge', 'shortlink-creator', 'password-generator', 'json-studio'];
+const QUICK_ACTIONS = ['filedrop-share', 'filedrop-torrent', 'video-editor', 'vmix-live-studio', 'image-compressor', 'pdf-merge', 'shortlink-creator', 'password-generator'];
 
 const readLS = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const catMeta = (id) => CATEGORIES.find((c) => c.id === id) || CATEGORIES[0];
