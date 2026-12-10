@@ -47,6 +47,63 @@ export const CATEGORIES = [
     color: 'var(--cat-converter)',
     bgLight: 'var(--cat-converter-bg)',
     description: 'Chuyển đổi định dạng Hình ảnh, Âm thanh, Tài liệu, Giải nén & Đóng gói ZIP'
+  },
+  {
+    id: 'files',
+    name: 'Files & Chia sẻ',
+    nameEn: 'Files',
+    color: 'hsl(188, 86%, 39%)',
+    bgLight: 'hsla(188, 86%, 44%, 0.13)',
+    badge: 'P2P',
+    description: 'FileDrop gửi file P2P giữa các thiết bị, soi chữ ký file (magic bytes) & checksum'
+  },
+  {
+    id: 'images',
+    name: 'Hình ảnh',
+    nameEn: 'Images',
+    color: 'hsl(330, 70%, 50%)',
+    bgLight: 'hsla(330, 75%, 55%, 0.12)',
+    description: 'Photo editor, đóng khung ảnh chụp màn hình và nén ảnh có so sánh trước/sau'
+  },
+  {
+    id: 'data',
+    name: 'Dữ liệu',
+    nameEn: 'Data',
+    color: 'hsl(173, 70%, 34%)',
+    bgLight: 'hsla(173, 70%, 40%, 0.13)',
+    description: 'CSV Studio thống kê/làm sạch/biểu đồ và JSON Studio format, xem dạng cây'
+  },
+  {
+    id: 'developer',
+    name: 'Developer',
+    nameEn: 'Developer',
+    color: 'hsl(222, 40%, 40%)',
+    bgLight: 'hsla(222, 40%, 50%, 0.13)',
+    description: 'Regex, Diff, JWT, Base64/URL/Hex, Hash SHA, UUID và Unix timestamp'
+  },
+  {
+    id: 'text',
+    name: 'Văn bản',
+    nameEn: 'Text',
+    color: 'hsl(24, 85%, 46%)',
+    bgLight: 'hsla(24, 90%, 50%, 0.12)',
+    description: 'Markdown editor, đếm từ, làm sạch dòng, đổi kiểu chữ và trích xuất email/URL'
+  },
+  {
+    id: 'design',
+    name: 'Thiết kế',
+    nameEn: 'Design',
+    color: 'hsl(199, 80%, 40%)',
+    bgLight: 'hsla(199, 85%, 45%, 0.12)',
+    description: 'Bộ chọn màu, phối màu, tương phản WCAG, CSS gradient & box-shadow'
+  },
+  {
+    id: 'utilities',
+    name: 'Tiện ích & Bảo mật',
+    nameEn: 'Utilities',
+    color: 'hsl(142, 60%, 34%)',
+    bgLight: 'hsla(142, 60%, 40%, 0.12)',
+    description: 'Tạo mật khẩu mạnh, đổi đơn vị và tạo hoá đơn PDF'
   }
 ];
 
@@ -514,7 +571,45 @@ export const TOOLS = [
     mode: 'create',
     icon: 'Archive',
     desc: 'Chọn nhiều tệp tin bất kỳ từ máy tính để đóng gói và nén thành một file .ZIP duy nhất.'
-  }
+  },
+
+  // ================= FILES (FileDrop clone) =================
+  { id: 'filedrop-share', name: 'FileDrop — Gửi file P2P', nameEn: 'FileDrop', category: 'files', engine: 'filedrop', mode: 'share', icon: 'Send', featured: true, badge: 'MỚI', desc: 'Gửi & nhận file mọi kích thước trực tiếp giữa 2 thiết bị qua WebRTC, kết nối bằng link/QR/mã 6 ký tự, không qua máy chủ.' },
+  { id: 'file-inspector', name: 'Soi File & Magic Bytes', nameEn: 'File Inspector', category: 'files', engine: 'utility', mode: 'inspector', icon: 'FileSearch', desc: 'Nhận diện loại file thật từ chữ ký nhị phân, xem hex dump, entropy và checksum SHA-256.' },
+
+  // ================= IMAGES =================
+  { id: 'photo-editor', name: 'Photo Editor', nameEn: 'Photo Editor', category: 'images', engine: 'image', mode: 'photo', icon: 'Wand2', featured: true, desc: 'Bộ lọc màu, độ sáng/tương phản, xoay lật, cắt theo tỉ lệ, đổi kích thước và xuất PNG/JPG/WebP.' },
+  { id: 'screenshot-studio', name: 'Screenshot Studio', nameEn: 'Screenshot Beautifier', category: 'images', engine: 'image', mode: 'screenshot', icon: 'AppWindow', desc: 'Đóng khung ảnh chụp màn hình với nền gradient, lề, bo góc, đổ bóng và thanh cửa sổ kiểu macOS.' },
+  { id: 'image-compressor', name: 'Nén Ảnh', nameEn: 'Image Compressor', category: 'images', engine: 'image', mode: 'compress', icon: 'Minimize2', featured: true, desc: 'Nén ảnh WebP/JPG/PNG với thanh trượt chất lượng, giới hạn chiều rộng và so sánh trước/sau.' },
+
+  // ================= DATA =================
+  { id: 'csv-studio', name: 'CSV Studio', nameEn: 'CSV Studio', category: 'data', engine: 'data', mode: 'csv', icon: 'Table', featured: true, desc: 'Xem bảng, sắp xếp/lọc, thống kê cột, xoá dòng trùng/thiếu, vẽ biểu đồ và xuất CSV/JSON.' },
+  { id: 'json-studio', name: 'JSON Studio', nameEn: 'JSON Studio', category: 'data', engine: 'data', mode: 'json', icon: 'Braces', desc: 'Kiểm tra, format, minify JSON, xem dạng cây thu gọn và chuyển JSON → CSV.' },
+
+  // ================= DEVELOPER =================
+  { id: 'regex-tester', name: 'Regex Tester', nameEn: 'Regex Tester', category: 'developer', engine: 'dev', mode: 'regex', icon: 'Regex', featured: true, desc: 'Kiểm tra biểu thức chính quy với tô sáng trực tiếp và bảng nhóm bắt (capture groups).' },
+  { id: 'diff-checker', name: 'So sánh văn bản (Diff)', nameEn: 'Diff Checker', category: 'developer', engine: 'dev', mode: 'diff', icon: 'GitCompare', desc: 'So sánh hai đoạn văn bản/mã theo từng dòng, tô màu dòng thêm và xoá.' },
+  { id: 'jwt-decoder', name: 'JWT Decoder', nameEn: 'JWT Decoder', category: 'developer', engine: 'dev', mode: 'jwt', icon: 'KeyRound', desc: 'Giải mã header & payload JWT, kiểm tra thời hạn exp — token không rời trình duyệt.' },
+  { id: 'encoder-decoder', name: 'Mã hoá / Giải mã', nameEn: 'Base64 / URL / Hex', category: 'developer', engine: 'dev', mode: 'encode', icon: 'Binary', desc: 'Base64, URL, HTML entities, Hex và Binary hai chiều, hỗ trợ UTF-8 tiếng Việt.' },
+  { id: 'hash-generator', name: 'Tạo Hash SHA', nameEn: 'Hash Generator', category: 'developer', engine: 'dev', mode: 'hash', icon: 'Fingerprint', desc: 'Tính SHA-1/256/384/512 cho văn bản hoặc file bằng Web Crypto API.' },
+  { id: 'uuid-generator', name: 'UUID / NanoID', nameEn: 'UUID Generator', category: 'developer', engine: 'dev', mode: 'uuid', icon: 'Hash', desc: 'Sinh hàng loạt UUID v4 hoặc NanoID an toàn mật mã.' },
+  { id: 'unix-timestamp', name: 'Unix Timestamp', nameEn: 'Timestamp Converter', category: 'developer', engine: 'dev', mode: 'timestamp', icon: 'Clock', desc: 'Đổi Unix timestamp ⇄ ngày giờ địa phương, UTC, ISO 8601 và thời gian tương đối.' },
+
+  // ================= TEXT =================
+  { id: 'markdown-editor', name: 'Markdown Editor', nameEn: 'Markdown Editor', category: 'text', engine: 'text', mode: 'markdown', icon: 'FileText', featured: true, desc: 'Soạn Markdown với xem trước song song, hỗ trợ bảng, checklist, code và xuất .md/.html.' },
+  { id: 'word-counter', name: 'Đếm từ & Thời gian đọc', nameEn: 'Word Counter', category: 'text', engine: 'text', mode: 'analyzer', icon: 'LetterText', desc: 'Đếm từ, ký tự, câu, đoạn, ước tính thời gian đọc/nói và tần suất từ.' },
+  { id: 'text-cleaner', name: 'Làm sạch & Đổi kiểu chữ', nameEn: 'Text Cleaner', category: 'text', engine: 'text', mode: 'cleaner', icon: 'Eraser', desc: 'Xoá dòng trùng/trống, sắp xếp, đánh số, HOA/thường, slug, camelCase, bỏ dấu tiếng Việt.' },
+  { id: 'text-extractor', name: 'Trích xuất Email / URL', nameEn: 'Extractor', category: 'text', engine: 'text', mode: 'extractor', icon: 'ScanText', desc: 'Tự động lọc email, URL, số điện thoại, #hashtag, @mention và số từ văn bản.' },
+
+  // ================= DESIGN =================
+  { id: 'color-picker', name: 'Màu & Tương phản', nameEn: 'Color Picker', category: 'design', engine: 'design', mode: 'color', icon: 'Palette', featured: true, desc: 'HEX/RGB/HSL, dải sắc độ, phối màu hài hoà và kiểm tra tương phản WCAG AA/AAA.' },
+  { id: 'css-gradient', name: 'CSS Gradient', nameEn: 'Gradient Generator', category: 'design', engine: 'design', mode: 'gradient', icon: 'Blend', desc: 'Tạo gradient linear/radial nhiều điểm màu và copy CSS.' },
+  { id: 'box-shadow', name: 'Box Shadow', nameEn: 'Shadow Generator', category: 'design', engine: 'design', mode: 'shadow', icon: 'Square', desc: 'Tinh chỉnh box-shadow & border-radius trực quan và copy CSS.' },
+
+  // ================= UTILITIES =================
+  { id: 'password-generator', name: 'Tạo mật khẩu mạnh', nameEn: 'Password Generator', category: 'utilities', engine: 'utility', mode: 'password', icon: 'Lock', featured: true, desc: 'Mật khẩu ngẫu nhiên hoặc cụm từ dễ nhớ, đo entropy và thời gian bẻ khoá ước tính.' },
+  { id: 'unit-converter', name: 'Đổi đơn vị', nameEn: 'Unit Converter', category: 'utilities', engine: 'utility', mode: 'units', icon: 'Ruler', desc: 'Độ dài, khối lượng, diện tích (sào, ha), thể tích, tốc độ, dữ liệu, thời gian, nhiệt độ.' },
+  { id: 'invoice-generator', name: 'Tạo hoá đơn PDF', nameEn: 'Invoice Generator', category: 'utilities', engine: 'utility', mode: 'invoice', icon: 'Receipt', desc: 'Lập hoá đơn với thuế, giảm giá, tự lưu nháp và xuất PDF chuyên nghiệp.' }
 ];
 
 export const DEFAULT_SHORTLINKS = [

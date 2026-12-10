@@ -1,12 +1,9 @@
 {
-  "framework": "vite",
+  "framework": null,
+  "installCommand": "npm install",
   "buildCommand": "npm run build",
-  "outputDirectory": "dist",
+  "outputDirectory": "build",
   "rewrites": [
-    { "source": "/downloader", "destination": "/downloader.html" },
-    {
-      "source": "/((?!downloader\\.html|assets/|favicon\\.svg|icons\\.svg).*)",
-      "destination": "/index.html"
-    }
+    { "source": "/((?!static/|favicon\\.svg|icons\\.svg).*)", "destination": "/index.html" }
   ]
 }
