@@ -618,16 +618,16 @@ export const DEFAULT_SHORTLINKS = [
     id: 'sl-1',
     slug: 'dnu-portal',
     originalUrl: 'https://github.com/Moraphelious/ToolsWebAppDNU',
-    title: 'Kho mã nguồn ToolsWebAppDNU trên GitHub',
+    title: 'Kho mã nguồn DNUTools trên GitHub',
     clicks: 42,
     createdAt: '2026-11-28T09:15:00Z',
     utm: { source: 'github', medium: 'repo', campaign: 'launch' }
   },
   {
     id: 'sl-2',
-    slug: '123apps-ref',
-    originalUrl: 'https://123apps.com/',
-    title: 'Trang tham khảo 123apps gốc',
+    slug: 'dnu-web',
+    originalUrl: 'https://dainam.edu.vn/',
+    title: 'Trang chủ Trường Đại học Đại Nam',
     clicks: 19,
     createdAt: '2026-11-29T14:30:00Z',
     utm: null

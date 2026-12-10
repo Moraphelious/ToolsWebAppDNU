@@ -1,7 +1,8 @@
 import { useState, useEffect, useMemo, useCallback, useRef, lazy, Suspense } from 'react';
 import {
   Search, Sun, Moon, Link2, ExternalLink, CheckCircle2, Radio, Home, Clock, Star,
-  Menu, X, Upload, ClipboardPaste, ShieldCheck, ChevronRight, Command, CornerDownLeft, Loader2, Flame
+  Menu, X, Upload, ClipboardPaste, ShieldCheck, ChevronRight, Command, CornerDownLeft, Loader2, Flame,
+  Smartphone, Download, Share
 } from 'lucide-react';
 import { CATEGORIES, TOOLS } from './data/toolsData';
 import { DynamicIcon } from './components/DynamicIcon';
@@ -142,6 +143,56 @@ function UniversalDrop({ onFile, onText }) {
   );
 }
 
+function InstallPwaModal({ open, onClose }) {
+  useEffect(() => {
+    if (!open) return undefined;
+    const onEsc = (e) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [open, onClose]);
+
+  if (!open) return null;
+  return (
+    <div className="jk-palette-backdrop" onMouseDown={onClose}>
+      <div className="pwa-modal" role="dialog" aria-label="Cài đặt ứng dụng DNUTools" onMouseDown={(e) => e.stopPropagation()}>
+        <div className="pwa-modal-head">
+          <img src="./dnu-logo.png" alt="Logo Đại học Đại Nam" className="pwa-modal-logo" />
+          <div>
+            <h3>Cài đặt ứng dụng DNUTools</h3>
+            <p>Đưa DNUTools ra màn hình chính để mở nhanh toàn màn hình như ứng dụng gốc trên điện thoại.</p>
+          </div>
+          <button type="button" className="btn-icon-subtle" onClick={onClose} aria-label="Đóng">
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="pwa-guide-grid">
+          <div className="pwa-guide-card">
+            <h4><Smartphone size={15} /> iPhone / iPad (Safari)</h4>
+            <ol>
+              <li>Mở trang web bằng trình duyệt <strong>Safari</strong>.</li>
+              <li>Chạm biểu tượng <Share size={13} style={{ verticalAlign: '-2px' }} /> <strong>Chia sẻ</strong> ở thanh dưới cùng.</li>
+              <li>Chọn <strong>Thêm vào Màn hình chính</strong> (Add to Home Screen) → <strong>Thêm</strong>.</li>
+            </ol>
+          </div>
+          <div className="pwa-guide-card">
+            <h4><Download size={15} /> Android (Chrome / Edge)</h4>
+            <ol>
+              <li>Chạm nút menu <strong>⋮</strong> ở góc trên bên phải trình duyệt.</li>
+              <li>Chọn <strong>Cài đặt ứng dụng</strong> (Install app) hoặc <strong>Thêm vào màn hình chính</strong>.</li>
+              <li>Nhấn <strong>Cài đặt</strong> để ghim icon Đại học Đại Nam ra màn hình.</li>
+            </ol>
+          </div>
+        </div>
+
+        <div className="pwa-modal-foot">
+          <button type="button" className="btn-primary btn-sm" onClick={onClose}>Đã hiểu</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const [theme, setTheme] = useState(() => readLS('jk-theme', 'light'));
   const [route, setRoute] = useState('');
@@ -154,6 +205,11 @@ export default function App() {
   const [redirectInfo, setRedirectInfo] = useState(null);
   const [handoff, setHandoff] = useState(null); // {toolId, file}
   const [filter, setFilter] = useState('');
+  const [deferredPrompt, setDeferredPrompt] = useState(null);
+  const [installModalOpen, setInstallModalOpen] = useState(false);
+  const [isStandalone, setIsStandalone] = useState(
+    () => (typeof window !== 'undefined' && (window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true))
+  );
 
   useEffect(() => { document.documentElement.setAttribute('data-theme', theme); localStorage.setItem('jk-theme', JSON.stringify(theme)); }, [theme]);
   useEffect(() => { localStorage.setItem('jk-favorites', JSON.stringify(favorites)); }, [favorites]);
@@ -164,6 +220,39 @@ export default function App() {
     setToastMsg(msg);
     setTimeout(() => setToastMsg((p) => (p === msg ? '' : p)), 3200);
   }, []);
+
+  useEffect(() => {
+    const onPrompt = (e) => {
+      e.preventDefault();
+      setDeferredPrompt(e);
+    };
+    const onInstalled = () => {
+      setDeferredPrompt(null);
+      setIsStandalone(true);
+      setInstallModalOpen(false);
+      showToast('Đã cài đặt DNUTools thành công!');
+    };
+    window.addEventListener('beforeinstallprompt', onPrompt);
+    window.addEventListener('appinstalled', onInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onPrompt);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
+  }, [showToast]);
+
+  const handleInstallClick = async () => {
+    if (deferredPrompt) {
+      try {
+        await deferredPrompt.prompt();
+        const choice = await deferredPrompt.userChoice;
+        if (choice?.outcome === 'accepted') setDeferredPrompt(null);
+      } catch {
+        setInstallModalOpen(true);
+      }
+      return;
+    }
+    setInstallModalOpen(true);
+  };
 
   const navigate = useCallback((r) => { window.location.hash = r ? `/${r}` : '/'; setSidebarOpen(false); }, []);
 
@@ -206,8 +295,8 @@ export default function App() {
     setRecent((r) => [activeTool.id, ...r.filter((x) => x !== activeTool.id)].slice(0, 12));
     setUsage((u) => ({ ...u, [activeTool.id]: (u[activeTool.id] || 0) + 1 }));
     window.scrollTo({ top: 0 });
-    document.title = `${activeTool.name} — DNU Tools`;
-    return () => { document.title = 'DNU Tools — Bộ công cụ chạy 100% trên trình duyệt'; };
+    document.title = `${activeTool.name} — DNUTools`;
+    return () => { document.title = 'DNUTools — Bộ công cụ trực tuyến Đại học Đại Nam'; };
   }, [activeTool]);
 
   const openTool = useCallback((tool) => {
@@ -310,8 +399,8 @@ export default function App() {
     <div className={`jk-app ${sidebarOpen ? 'sidebar-open' : ''}`}>
       <aside className="jk-sidebar" aria-label="Điều hướng">
         <div className="jk-brand" onClick={() => navigate('')} role="button" tabIndex={0} onKeyDown={(e) => e.key === 'Enter' && navigate('')}>
-          <span className="jk-brand-mark">DNU</span>
-          <span className="jk-brand-text"><strong>DNU Tools</strong><small>{TOOLS.length} công cụ · chạy cục bộ</small></span>
+          <span className="jk-brand-mark dnu-logo-mark"><img src="./dnu-logo.png" alt="Logo Đại học Đại Nam" /></span>
+          <span className="jk-brand-text"><strong>DNUTools</strong><small>Đại học Đại Nam · {TOOLS.length} công cụ</small></span>
           <button type="button" className="jk-sidebar-close" onClick={(e) => { e.stopPropagation(); setSidebarOpen(false); }} aria-label="Đóng menu"><X size={18} /></button>
         </div>
         <nav className="jk-nav">
@@ -329,6 +418,11 @@ export default function App() {
             );
           })}
         </nav>
+        {!isStandalone && (
+          <button type="button" className="pwa-sidebar-install" onClick={handleInstallClick}>
+            <Smartphone size={15} /><span>Cài DNUTools lên điện thoại</span>
+          </button>
+        )}
         <div className="jk-sidebar-foot"><ShieldCheck size={14} /> File của bạn không bao giờ rời khỏi thiết bị này.</div>
       </aside>
       <div className="jk-scrim" onClick={() => setSidebarOpen(false)} />
@@ -341,6 +435,11 @@ export default function App() {
           </button>
           <span className="jk-local-badge" title="Mọi xử lý diễn ra ngay trên trình duyệt"><span className="dot" />Local</span>
           <div className="jk-top-actions">
+            {!isStandalone && (
+              <button type="button" id="btn-install-pwa" className="pwa-install-btn" onClick={handleInstallClick} title="Cài đặt DNUTools làm ứng dụng trên điện thoại / máy tính">
+                <Smartphone size={15} /><span>Cài App</span>
+              </button>
+            )}
             <button type="button" id="btn-open-vmix-quick" className="btn-secondary btn-sm" onClick={() => openTool(toolById('vmix-live-studio'))}><Radio size={15} style={{ color: '#ef4444' }} /><span>vMix 26</span></button>
             <button type="button" id="btn-open-shortlink-quick" className="btn-secondary btn-sm" onClick={() => openTool(toolById('shortlink-creator'))}><Link2 size={15} /><span>Shortlink</span></button>
             <button type="button" id="btn-theme-toggle" className="btn-icon-subtle" title="Sáng / Tối" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}>{theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}</button>
@@ -467,12 +566,13 @@ export default function App() {
         </main>
 
         <footer className="jk-footer">
-          <span><strong>DNU Tools</strong> — React 19 + Webpack 5 · xử lý 100% phía trình duyệt.</span>
+          <span><strong>DNUTools</strong> — Đại học Đại Nam · React 19 + Webpack 5 · xử lý 100% phía trình duyệt.</span>
           <span>Nhấn <kbd>Ctrl</kbd>+<kbd>K</kbd> để tìm nhanh</span>
         </footer>
       </div>
 
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} onOpenTool={openTool} onNavigate={navigate} onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))} theme={theme} />
+      <InstallPwaModal open={installModalOpen} onClose={() => setInstallModalOpen(false)} />
       {toast}
     </div>
   );

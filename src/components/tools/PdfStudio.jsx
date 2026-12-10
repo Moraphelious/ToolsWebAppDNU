@@ -6,13 +6,13 @@ import {
 } from 'lucide-react';
 
 // Generate a 3-page sample PDF in memory so user can immediately test Split, Rotate, Page Numbers, Watermark, etc.
-async function generateSamplePdfBytes(label = 'DNU 123Tools Document') {
+async function generateSamplePdfBytes(label = 'DNUTools Document') {
   const pdfDoc = await PDFDocument.create();
   const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const boldFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
 
-  pdfDoc.setTitle('DNU 123Tools Sample PDF');
-  pdfDoc.setAuthor('DNU Web Studio');
+  pdfDoc.setTitle('DNUTools Sample PDF');
+  pdfDoc.setAuthor('DNUTools Studio');
 
   for (let i = 1; i <= 3; i++) {
     const page = pdfDoc.addPage([595.28, 841.89]); // A4
@@ -67,9 +67,9 @@ export function PdfStudio({ tool, onNotify }) {
   const [imageFiles, setImageFiles] = useState([]); // For JPG/PNG to PDF
   const [splitRange, setSplitRange] = useState('1-2');
   const [rotateDeg, setRotateDeg] = useState(90);
-  const [watermarkText, setWatermarkText] = useState('CONFIDENTIAL • DNU TOOLS');
+  const [watermarkText, setWatermarkText] = useState('CONFIDENTIAL • DNUTOOLS');
   const [textDocContent, setTextDocContent] = useState(
-    'DNU 123TOOLS - BAO CAO TAI LIEU PDF\n\n1. Gioi thieu:\nCong cu tao file PDF truc tiep tu van ban thuan tuy ngay tren trinh duyet ma khong can cai dat phan mem.\n\n2. Tinh nang:\n- Ho tro dinh dang trang chuan A4.\n- Xuong dong tu dong va nhung font Helvetica tieu chuan.\n- Bao mat 100% du lieu tai may khach (Client-side).'
+    'DNUTOOLS - BAO CAO TAI LIEU PDF\n\n1. Gioi thieu:\nCong cu tao file PDF truc tiep tu van ban thuan tuy ngay tren trinh duyet ma khong can cai dat phan mem.\n\n2. Tinh nang:\n- Ho tro dinh dang trang chuan A4.\n- Xuong dong tu dong va nhung font Helvetica tieu chuan.\n- Bao mat 100% du lieu tai may khach (Client-side).'
   );
   const [outputUrl, setOutputUrl] = useState('');
   const [outputName, setOutputName] = useState('dnu-processed.pdf');
@@ -88,8 +88,8 @@ export function PdfStudio({ tool, onNotify }) {
         { name: 'tai-lieu-mau-B.pdf', bytes: sampleB, pageCount: 3 }
       ]);
       setInspectMeta({
-        title: 'DNU 123Tools Sample PDF',
-        author: 'DNU Web Studio',
+        title: 'DNUTools Sample PDF',
+        author: 'DNUTools Studio',
         pages: 3,
         pageSize: '595 x 842 pts (A4)'
       });
@@ -161,7 +161,7 @@ export function PdfStudio({ tool, onNotify }) {
         const page = pdfDoc.addPage([595.28, 841.89]);
         const { height } = page.getSize();
 
-        page.drawText('DNU 123TOOLS — GENERATED PDF DOCUMENT', {
+        page.drawText('DNUTOOLS — GENERATED PDF DOCUMENT', {
           x: 50,
           y: height - 60,
           size: 14,
@@ -209,7 +209,7 @@ export function PdfStudio({ tool, onNotify }) {
           ctx.fillRect(0, 0, 600, 400);
           ctx.fillStyle = '#ffffff';
           ctx.font = 'bold 28px sans-serif';
-          ctx.fillText('DNU 123Tools — Image to PDF Demo', 60, 200);
+          ctx.fillText('DNUTools — Image to PDF Demo', 60, 200);
           const dataUrl = canvas.toDataURL('image/png');
           const img = await pdfDoc.embedPng(dataUrl);
           const page = pdfDoc.addPage([600, 400]);
@@ -330,7 +330,7 @@ export function PdfStudio({ tool, onNotify }) {
       } else {
         // Compress / Clean / Inspect
         const srcDoc = await PDFDocument.load(pdfFiles[0].bytes);
-        srcDoc.setProducer('DNU 123Tools PDF Optimizer');
+        srcDoc.setProducer('DNUTools PDF Optimizer');
         const saved = await srcDoc.save({ useObjectStreams: true });
         triggerDownload(saved, 'dnu-optimized.pdf');
         onNotify?.('Đã tối ưu hóa luồng đối tượng PDF và xuất file!');

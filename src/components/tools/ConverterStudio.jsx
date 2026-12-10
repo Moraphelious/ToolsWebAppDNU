@@ -58,7 +58,7 @@ export function ConverterStudio({ tool, onNotify }) {
 
       ctx.fillStyle = '#ffffff';
       ctx.font = 'bold 30px "Be Vietnam Pro", sans-serif';
-      ctx.fillText('DNU 123Tools Image Converter', 42, 165);
+      ctx.fillText('DNUTools Image Converter', 42, 165);
       ctx.fillStyle = '#bae6fd';
       ctx.font = '18px "JetBrains Mono", monospace';
       ctx.fillText('PNG ⇄ JPG ⇄ WEBP • Real-time Canvas Engine', 42, 210);
@@ -274,8 +274,8 @@ export function ArchiveStudio({ tool, onNotify }) {
   const [extractedEntries, setExtractedEntries] = useState([]);
   const [zipFileName, setZipFileName] = useState('dnu-starter-bundle.zip');
   const [filesToZip, setFilesToZip] = useState([
-    { name: 'README-DNU.txt', content: 'Chao mung ban den voi DNU 123Tools Archive Studio!' },
-    { name: 'config.json', content: JSON.stringify({ app: 'DNU 123Tools', version: '2.0.0' }, null, 2) }
+    { name: 'README-DNU.txt', content: 'Chao mung ban den voi DNUTools Archive Studio!' },
+    { name: 'config.json', content: JSON.stringify({ app: 'DNUTools', version: '2.0.0' }, null, 2) }
   ]);
   const [newFileName, setNewFileName] = useState('');
   const [newFileContent, setNewFileContent] = useState('');
@@ -285,7 +285,7 @@ export function ArchiveStudio({ tool, onNotify }) {
     let mounted = true;
     (async () => {
       const zip = new JSZip();
-      zip.file('welcome-dnu-123tools.txt', 'File van ban mau ben trong goi ZIP.');
+      zip.file('welcome-dnutools.txt', 'File van ban mau ben trong goi ZIP.');
       zip.file('shortlinks-sample.json', JSON.stringify({ slug: 'dnu-2026', clicks: 99 }, null, 2));
       const blob = await zip.generateAsync({ type: 'blob' });
       const loaded = await JSZip.loadAsync(blob);

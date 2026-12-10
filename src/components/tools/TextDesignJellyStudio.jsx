@@ -49,13 +49,13 @@ export function renderMarkdown(md) {
   return html.replace(/<\/table><table>/g, '');
 }
 
-const MD_SAMPLE = `# DNU Tools ✦ Markdown
+const MD_SAMPLE = `# DNUTools ✦ Markdown
 
 Soạn thảo **Markdown** và xem trước *ngay lập tức*.
 
 - [x] Chạy 100% trên trình duyệt
 - [ ] Xuất HTML / .md
-- Hỗ trợ \`code\`, [link](https://jellykit.site) và ~~gạch~~
+- Hỗ trợ \`code\`, [link](https://dainam.edu.vn) và ~~gạch~~
 
 > Ghi chú: dữ liệu không rời khỏi máy bạn.
 
@@ -89,7 +89,7 @@ function MarkdownEditor({ initialFile }) {
 }
 
 function TextAnalyzer() {
-  const [t, setT] = useState('Dán văn bản của bạn vào đây để đếm số từ, ký tự, câu và thời gian đọc. DNU Tools chạy hoàn toàn trên trình duyệt.');
+  const [t, setT] = useState('Dán văn bản của bạn vào đây để đếm số từ, ký tự, câu và thời gian đọc. DNUTools chạy hoàn toàn trên trình duyệt.');
   const words = t.trim() ? t.trim().split(/\s+/) : [];
   const freq = useMemo(() => {
     const m = {};

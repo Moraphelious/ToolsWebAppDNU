@@ -164,7 +164,7 @@ function JsonTree({ data, name, depth = 0 }) {
 }
 
 function JsonStudio({ initialFile }) {
-  const [raw, setRaw] = useState('{"app":"DNU Tools","version":2,"engine":"React + Webpack","tools":["FileDrop","vMix 26","Video Editor"],"local":true,"owner":null}');
+  const [raw, setRaw] = useState('{"app":"DNUTools","version":2,"engine":"React + Webpack","tools":["FileDrop","vMix 26","Video Editor"],"local":true,"owner":"Đại học Đại Nam"}');
   useEffect(() => { if (initialFile) initialFile.text().then(setRaw).catch(() => {}); }, [initialFile]);
   const [indent, setIndent] = useState(2);
   const parsed = useMemo(() => { try { return { v: JSON.parse(raw), err: null }; } catch (e) { return { v: null, err: e.message }; } }, [raw]);

@@ -126,7 +126,7 @@ export function RecorderStudio({ tool, onNotify }) {
       ctx.fillRect(0, 0, 640, 360);
       ctx.fillStyle = '#38bdf8';
       ctx.font = 'bold 26px sans-serif';
-      ctx.fillText(`DNU 123Tools — ${tool?.name || 'Recorder'}`, 50, 150);
+      ctx.fillText(`DNUTools — ${tool?.name || 'Recorder'}`, 50, 150);
       ctx.fillStyle = '#94a3b8';
       ctx.font = '18px monospace';
       ctx.fillText(`Frame #${frame} • Timestamp ${(frame / 30).toFixed(2)}s`, 50, 200);
@@ -245,7 +245,7 @@ export function RecorderStudio({ tool, onNotify }) {
 
 export function TextToSpeechStudio({ onNotify }) {
   const [text, setText] = useState(
-    'Xin chào! Đây là công cụ chuyển văn bản thành giọng nói trực tuyến của DNU 123Tools, hỗ trợ đa ngôn ngữ và tùy chỉnh tốc độ đọc tự nhiên.'
+    'Xin chào! Đây là công cụ chuyển văn bản thành giọng nói trực tuyến của DNUTools, hỗ trợ đa ngôn ngữ và tùy chỉnh tốc độ đọc tự nhiên.'
   );
   const [rate, setRate] = useState(1.0);
   const [pitch, setPitch] = useState(1.0);

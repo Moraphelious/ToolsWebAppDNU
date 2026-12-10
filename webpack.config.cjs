@@ -1,4 +1,4 @@
-/* Webpack 5 + Babel config cho DNU Tools (React thuần, cấu trúc kiểu Create React App).
+/* Webpack 5 + Babel config cho DNUTools (React thuần, cấu trúc kiểu Create React App).
  * - Dev:   npm start      -> webpack-dev-server (port 3000)
  * - Build: npm run build  -> thư mục build/
  * publicPath 'auto' giúp bundle chạy được ở cả root (Vercel) lẫn sub-path (GitHub Pages /ToolsWebAppDNU/).
@@ -50,14 +50,13 @@ module.exports = (env, argv) => {
     },
     plugins: [
       new HtmlWebpackPlugin({
-        template: path.resolve(__dirname, 'public/index.html'),
-        favicon: path.resolve(__dirname, 'public/favicon.svg')
+        template: path.resolve(__dirname, 'public/index.html')
       }),
       new CopyWebpackPlugin({
         patterns: [
           {
             from: 'public',
-            globOptions: { ignore: ['**/index.html', '**/favicon.svg'] },
+            globOptions: { ignore: ['**/index.html'] },
             noErrorOnMissing: true
           }
         ]

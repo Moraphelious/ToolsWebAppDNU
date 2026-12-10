@@ -63,7 +63,7 @@ export function VideoStudio({ tool, onNotify }) {
     { id: 'v1-c2', name: 'B-Roll_Studio_Outro.mp4', start: 10, end: 16, color: '#3b82f6' }
   ]);
   const [v2Clips, setV2Clips] = useState([
-    { id: 'v2-t1', name: 'Title: DNU Premiere Studio', start: 1.0, end: 12.0, text: 'DNU 123Tools • Premiere NLE' }
+    { id: 'v2-t1', name: 'Title: DNU Premiere Studio', start: 1.0, end: 12.0, text: 'DNUTools • Premiere NLE' }
   ]);
   const [selectedClipId, setSelectedClipId] = useState('v1-c1');
 
@@ -92,7 +92,7 @@ export function VideoStudio({ tool, onNotify }) {
 
   // Essential Graphics (V2 Title styling)
   const [gfxStyle, setGfxStyle] = useState({
-    text: 'DNU 123Tools • Premiere NLE',
+    text: 'DNUTools • Premiere NLE',
     color: '#ffffff',
     size: 30,
     posY: 82, // % from top

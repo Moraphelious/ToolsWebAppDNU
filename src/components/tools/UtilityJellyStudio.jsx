@@ -158,7 +158,7 @@ function UnitConverter() {
 const strip = (s) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D').replace(/[^\x20-\x7E]/g, '');
 function InvoiceGen({ onNotify }) {
   const [inv, setInv] = useState(() => JSON.parse(localStorage.getItem('jk-invoice') || 'null') || {
-    no: 'HD-0001', date: new Date().toISOString().slice(0, 10), from: 'Cong ty DNU Tools\nHa Noi, Viet Nam', to: 'Khach hang ABC\nTP.HCM', currency: 'VND', tax: 10, discount: 0, note: 'Cam on quy khach!',
+    no: 'HD-0001', date: new Date().toISOString().slice(0, 10), from: 'Dai hoc Dai Nam - DNUTools\nHa Noi, Viet Nam', to: 'Khach hang ABC\nTP.HCM', currency: 'VND', tax: 10, discount: 0, note: 'Cam on quy khach!',
     items: [{ d: 'Thiet ke website', q: 1, p: 15000000 }, { d: 'Hosting 12 thang', q: 1, p: 2400000 }]
   });
   useEffect(() => { localStorage.setItem('jk-invoice', JSON.stringify(inv)); }, [inv]);

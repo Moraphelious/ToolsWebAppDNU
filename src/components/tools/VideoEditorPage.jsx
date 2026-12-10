@@ -95,7 +95,7 @@ export function VideoEditorPage({ tool, onBackHome, onNotify }) {
   const [captureSec, setCaptureSec] = useState(0);
 
   // Built-in TTS tab state
-  const [ttsText, setTtsText] = useState('Xin chào! Đây là trình chỉnh sửa và cắt ghép video trực tuyến DNU 123Tools.');
+  const [ttsText, setTtsText] = useState('Xin chào! Đây là trình chỉnh sửa và cắt ghép video trực tuyến DNUTools.');
   const [ttsRate, setTtsRate] = useState(1);
 
   // Export Sequence Modal state
@@ -1084,15 +1084,10 @@ export function VideoEditorPage({ tool, onBackHome, onNotify }) {
             type="button"
             className="ve-brand-btn"
             onClick={onBackHome}
-            title="Quay về cổng công cụ DNU 123Tools"
+            title="Quay về cổng công cụ DNUTools"
           >
-            <span className="ve-brand-dots">
-              <i style={{ background: '#38bdf8' }} />
-              <i style={{ background: '#f43f5e' }} />
-              <i style={{ background: '#eab308' }} />
-              <i style={{ background: '#22c55e' }} />
-            </span>
-            <strong>123TOOLS</strong>
+            <img src="./dnu-logo.png" alt="Logo Đại học Đại Nam" className="ve-brand-logo" />
+            <strong>DNUTools</strong>
           </button>
 
           <button type="button" className="ve-crumb-btn" onClick={onBackHome}>

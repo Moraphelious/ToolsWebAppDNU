@@ -54,14 +54,14 @@ export function ShortlinkStudio({ tool, onNotify }) {
   const [utmContent, setUtmContent] = useState('');
 
   // QR generator standalone state
-  const [qrText, setQrText] = useState('https://123apps.com/');
+  const [qrText, setQrText] = useState('https://dainam.edu.vn/');
   const [qrFg, setQrFg] = useState('#0f172a');
   const [qrBg, setQrBg] = useState('#ffffff');
   const [qrDataUrl, setQrDataUrl] = useState('');
   const [selectedLinkForQr, setSelectedLinkForQr] = useState(null);
 
   // Bulk state
-  const [bulkText, setBulkText] = useState('https://developer.mozilla.org/\nhttps://react.dev/\nhttps://vitejs.dev/');
+  const [bulkText, setBulkText] = useState('https://dainam.edu.vn/\nhttps://developer.mozilla.org/\nhttps://react.dev/');
 
   useEffect(() => {
     if (tool?.mode) {
@@ -70,7 +70,7 @@ export function ShortlinkStudio({ tool, onNotify }) {
   }, [tool?.mode]);
 
   useEffect(() => {
-    let target = qrText || 'https://123apps.com';
+    let target = qrText || 'https://dainam.edu.vn/';
     QRCode.toDataURL(target, {
       width: 320,
       margin: 2,

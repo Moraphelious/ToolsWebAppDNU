@@ -110,8 +110,8 @@ function diffLines(a, b) {
   return out;
 }
 function DiffChecker() {
-  const [a, setA] = useState('Xin chào\nDNU Tools\nphiên bản 1\nVite');
-  const [b, setB] = useState('Xin chào\nDNU Tools\nphiên bản 2\nReact + Webpack');
+  const [a, setA] = useState('Xin chào\nDNUTools\nphiên bản 1\nVite');
+  const [b, setB] = useState('Xin chào\nDNUTools\nphiên bản 2\nReact + Webpack');
   const d = useMemo(() => (a.length + b.length < 400000 ? diffLines(a, b) : []), [a, b]);
   const add = d.filter((x) => x.t === '+').length;
   const del = d.filter((x) => x.t === '-').length;
@@ -135,7 +135,7 @@ const b64urlDecode = (s) => {
   return decodeURIComponent(Array.from(atob(pad)).map((c) => '%' + c.charCodeAt(0).toString(16).padStart(2, '0')).join(''));
 };
 function JwtDecoder() {
-  const [token, setToken] = useState('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0IiwibmFtZSI6IkROVSBUb29scyIsImlhdCI6MTc2NTI4MDAwMCwiZXhwIjoxOTAwMDAwMDAwfQ.signature');
+  const [token, setToken] = useState('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0IiwibmFtZSI6IkROVVRvb2xzIiwiaWF0IjoxNzY1MjgwMDAwLCJleHAiOjE5MDAwMDAwMDB9.signature');
   const parsed = useMemo(() => {
     try {
       const [h, p, s] = token.trim().split('.');
@@ -178,7 +178,7 @@ const ENCODERS = {
 function EncoderDecoder() {
   const [kind, setKind] = useState('base64');
   const [mode, setMode] = useState('enc');
-  const [input, setInput] = useState('Xin chào DNU Tools ✓');
+  const [input, setInput] = useState('Xin chào DNUTools ✓');
   let out = '';
   let err = '';
   try { out = ENCODERS[kind][mode](input); } catch { err = 'Dữ liệu đầu vào không hợp lệ cho chế độ giải mã'; }
@@ -203,7 +203,7 @@ function EncoderDecoder() {
 
 /* ---------------- Hash ---------------- */
 function HashGenerator() {
-  const [text, setText] = useState('DNU Tools');
+  const [text, setText] = useState('DNUTools');
   const [hashes, setHashes] = useState({});
   const [fileName, setFileName] = useState('');
   const run = async (buf) => {

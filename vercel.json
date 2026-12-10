@@ -3,7 +3,25 @@
   "installCommand": "npm install",
   "buildCommand": "npm run build",
   "outputDirectory": "build",
+  "headers": [
+    {
+      "source": "/sw.js",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" },
+        { "key": "Service-Worker-Allowed", "value": "/" }
+      ]
+    },
+    {
+      "source": "/manifest.webmanifest",
+      "headers": [
+        { "key": "Content-Type", "value": "application/manifest+json; charset=utf-8" }
+      ]
+    }
+  ],
   "rewrites": [
-    { "source": "/((?!static/|favicon\\.svg|icons\\.svg).*)", "destination": "/index.html" }
+    {
+      "source": "/((?!static/|icons/|dnu-logo\\.png|favicon\\.png|favicon\\.ico|manifest\\.webmanifest|sw\\.js|icons\\.svg).*)",
+      "destination": "/index.html"
+    }
   ]
 }
