@@ -30,9 +30,10 @@ module.exports = (env, argv) => {
           use: {
             loader: 'babel-loader',
             options: {
+              envName: isProd ? 'production' : 'development',
               presets: [
                 ['@babel/preset-env', { targets: 'defaults' }],
-                ['@babel/preset-react', { runtime: 'automatic' }]
+                ['@babel/preset-react', { runtime: 'automatic', development: !isProd }]
               ]
             }
           }
