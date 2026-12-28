@@ -1,9 +1,11 @@
 /* ==========================================================================
    Serverless Multi-Transport Discovery & E2E-Encrypted WSS Relay Transport
-   1. Pure-JS MQTT 3.1.1 over WebSocket client (zero external npm packages).
-      Tries multiple public WSS brokers (EMQX -> HiveMQ -> Mosquitto).
+   1. Pure-JS MQTT 3.1.1 over WebSocket client (zero external npm packages):
+      - Supports MQTT Last Will & Testament (LWT) so page resets/crashes free IDs.
+      - Supports raw binary PUBLISH frames + ws.bufferedAmount backpressure.
+      - Multi-broker failover (EMQX -> HiveMQ -> Mosquitto over TLS port 443).
    2. Ephemeral ECDH P-256 + AES-256-GCM End-to-End Encryption per peer pair
-      for the Relay fallback when direct WebRTC UDP is blocked by Firewall/NAT.
+      with compact binary DE1 framing (zero Base64/JSON overhead).
    ========================================================================== */
 
 const MQTT_BROKERS = [
@@ -102,6 +104,70 @@ export async function decryptRelayEnvelope(aesKey, envObj) {
   }
 }
 
+/* ---------------- Compact Binary DE1 Relay Frame (Zero Base64 Bloat) ----------------
+ * Layout:
+ *   [0..2]  Magic 'D','E','1' (0x44, 0x45, 0x31)
+ *   [3..8]  6-byte uppercase ASCII sender code (padded with 0x20 if shorter)
+ *   [9]     Flags: 0x01 = AES-256-GCM encrypted (12B IV follows), 0x00 = plain fallback
+ *   If encrypted: [10..21] IV (12B), [22..end] ciphertext
+ *   If plaintext: [10..end] raw payload
+ */
+export async function encodeBinaryRelayFrame(fromCode6, aesKey, payloadU8) {
+  const code = String(fromCode6 || '').toUpperCase().padEnd(6, ' ').slice(0, 6);
+  const canEncrypt = Boolean(aesKey && crypto?.subtle);
+
+  if (!canEncrypt) {
+    const out = new Uint8Array(10 + payloadU8.byteLength);
+    out[0] = 0x44; out[1] = 0x45; out[2] = 0x31;
+    for (let i = 0; i < 6; i++) out[3 + i] = code.charCodeAt(i);
+    out[9] = 0x00;
+    out.set(payloadU8, 10);
+    return out;
+  }
+
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, aesKey, payloadU8);
+  const cipherU8 = new Uint8Array(cipher);
+  const out = new Uint8Array(22 + cipherU8.byteLength);
+  out[0] = 0x44; out[1] = 0x45; out[2] = 0x31;
+  for (let i = 0; i < 6; i++) out[3 + i] = code.charCodeAt(i);
+  out[9] = 0x01;
+  out.set(iv, 10);
+  out.set(cipherU8, 22);
+  return out;
+}
+
+export function peekBinaryRelaySender(rawU8) {
+  if (!rawU8 || rawU8.byteLength < 10) return '';
+  if (rawU8[0] !== 0x44 || rawU8[1] !== 0x45 || rawU8[2] !== 0x31) return '';
+  let s = '';
+  for (let i = 0; i < 6; i++) s += String.fromCharCode(rawU8[3 + i]);
+  return s.trim().toUpperCase();
+}
+
+export async function decodeBinaryRelayFrame(rawU8, getAesKeyByCode) {
+  if (!rawU8 || rawU8.byteLength < 10) return null;
+  if (rawU8[0] !== 0x44 || rawU8[1] !== 0x45 || rawU8[2] !== 0x31) return null;
+  let code = '';
+  for (let i = 0; i < 6; i++) code += String.fromCharCode(rawU8[3 + i]);
+  code = code.trim().toUpperCase();
+  const flags = rawU8[9];
+  if ((flags & 0x01) === 0) {
+    return { from: code, plain: rawU8.subarray(10) };
+  }
+  if (rawU8.byteLength < 22 || !crypto?.subtle) return null;
+  const aesKey = await getAesKeyByCode(code);
+  if (!aesKey) return null;
+  try {
+    const iv = rawU8.subarray(10, 22);
+    const cipher = rawU8.subarray(22);
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, aesKey, cipher);
+    return { from: code, plain: new Uint8Array(plain) };
+  } catch {
+    return null;
+  }
+}
+
 /* ---------------- Minimal Pure-JS MQTT 3.1.1 WebSocket Client ---------------- */
 function encodeVarInt(n) {
   const out = [];
@@ -124,10 +190,14 @@ function encodeUtf8Field(str) {
   return out;
 }
 
-function buildMqttConnect(clientId) {
+function buildMqttConnect(clientId, will) {
   const proto = encodeUtf8Field('MQTT');
   const idField = encodeUtf8Field(clientId);
-  const remLen = proto.length + 4 + idField.length;
+  const hasWill = Boolean(will?.topic);
+  const willTopic = hasWill ? encodeUtf8Field(will.topic) : new Uint8Array(0);
+  const willPayload = hasWill ? encodeUtf8Field(String(will.payload || '')) : new Uint8Array(0);
+
+  const remLen = proto.length + 4 + idField.length + willTopic.length + willPayload.length;
   const remHdr = encodeVarInt(remLen);
   const pkt = new Uint8Array(1 + remHdr.length + remLen);
   let p = 0;
@@ -135,10 +205,14 @@ function buildMqttConnect(clientId) {
   pkt.set(remHdr, p); p += remHdr.length;
   pkt.set(proto, p); p += proto.length;
   pkt[p++] = 0x04; // Protocol level 4 (3.1.1)
-  pkt[p++] = 0x02; // Clean session
+  pkt[p++] = hasWill ? 0x06 : 0x02; // Clean session + Will Flag (QoS 0, non-retain)
   pkt[p++] = 0x00; // Keepalive MSB
-  pkt[p++] = 0x1e; // Keepalive LSB = 30s
-  pkt.set(idField, p);
+  pkt[p++] = 0x14; // Keepalive LSB = 20s (faster disconnect/LWT detection)
+  pkt.set(idField, p); p += idField.length;
+  if (hasWill) {
+    pkt.set(willTopic, p); p += willTopic.length;
+    pkt.set(willPayload, p);
+  }
   return pkt;
 }
 
@@ -148,12 +222,26 @@ function buildMqttSubscribe(pktId, topic) {
   const remHdr = encodeVarInt(remLen);
   const pkt = new Uint8Array(1 + remHdr.length + remLen);
   let p = 0;
-  pkt[p++] = 0x82; // SUBSCRIBE (QoS 1 header flag)
+  pkt[p++] = 0x82; // SUBSCRIBE
   pkt.set(remHdr, p); p += remHdr.length;
   pkt[p++] = (pktId >> 8) & 0xff;
   pkt[p++] = pktId & 0xff;
   pkt.set(topicField, p); p += topicField.length;
   pkt[p++] = 0x00; // Requested QoS 0
+  return pkt;
+}
+
+function buildMqttUnsubscribe(pktId, topic) {
+  const topicField = encodeUtf8Field(topic);
+  const remLen = 2 + topicField.length;
+  const remHdr = encodeVarInt(remLen);
+  const pkt = new Uint8Array(1 + remHdr.length + remLen);
+  let p = 0;
+  pkt[p++] = 0xa2; // UNSUBSCRIBE
+  pkt.set(remHdr, p); p += remHdr.length;
+  pkt[p++] = (pktId >> 8) & 0xff;
+  pkt[p++] = pktId & 0xff;
+  pkt.set(topicField, p);
   return pkt;
 }
 
@@ -172,8 +260,9 @@ function buildMqttPublish(topic, payloadBytes) {
 }
 
 export class MqttWssBus {
-  constructor({ clientId, onOpen, onMessage, onClose }) {
+  constructor({ clientId, will = null, onOpen, onMessage, onClose }) {
     this.clientId = clientId;
+    this.will = will;
     this.onOpen = onOpen;
     this.onMessage = onMessage;
     this.onClose = onClose;
@@ -195,8 +284,7 @@ export class MqttWssBus {
   _connectBroker(idx) {
     if (this.closed) return;
     if (idx >= MQTT_BROKERS.length) {
-      // Retry loop after delay if offline/blocked
-      setTimeout(() => !this.closed && this._connectBroker(0), 6000);
+      setTimeout(() => !this.closed && this._connectBroker(0), 4000);
       return;
     }
     this.brokerIdx = idx;
@@ -220,12 +308,12 @@ export class MqttWssBus {
         try { ws.close(); } catch { /* noop */ }
         this._connectBroker(idx + 1);
       }
-    }, 3500);
+    }, 2200);
 
     ws.onopen = () => {
       if (this.closed || this.ws !== ws) return;
       try {
-        ws.send(buildMqttConnect(this.clientId));
+        ws.send(buildMqttConnect(this.clientId, this.will));
       } catch {
         // ignore
       }
@@ -236,11 +324,14 @@ export class MqttWssBus {
       const chunk = ev.data instanceof ArrayBuffer ? new Uint8Array(ev.data) : new Uint8Array(0);
       if (chunk.length === 0) return;
 
-      // Append to stream buffer
-      const merged = new Uint8Array(this.rxBuf.length + chunk.length);
-      merged.set(this.rxBuf, 0);
-      merged.set(chunk, this.rxBuf.length);
-      this.rxBuf = merged;
+      if (this.rxBuf.length === 0) {
+        this.rxBuf = chunk;
+      } else {
+        const merged = new Uint8Array(this.rxBuf.length + chunk.length);
+        merged.set(this.rxBuf, 0);
+        merged.set(chunk, this.rxBuf.length);
+        this.rxBuf = merged;
+      }
 
       while (this.rxBuf.length >= 2) {
         const hdr = this.rxBuf[0];
@@ -263,7 +354,6 @@ export class MqttWssBus {
 
         const pktType = hdr >> 4;
         if (pktType === 2 && body.length >= 2 && body[1] === 0) {
-          // CONNACK accepted
           settled = true;
           clearTimeout(connTimeout);
           this.connected = true;
@@ -275,16 +365,15 @@ export class MqttWssBus {
             if (ws.readyState === WebSocket.OPEN) {
               try { ws.send(new Uint8Array([0xc0, 0x00])); } catch { /* noop */ }
             }
-          }, 22000);
+          }, 14000);
           this.onOpen?.(url);
         } else if (pktType === 3 && body.length >= 2) {
-          // PUBLISH
           const qos = (hdr >> 1) & 0x03;
           const tLen = (body[0] << 8) | body[1];
           let off = 2 + tLen;
           if (off <= body.length) {
             const topic = dec.decode(body.subarray(2, off));
-            if (qos > 0) off += 2; // skip packetId if broker delivered QoS>0
+            if (qos > 0) off += 2;
             if (off <= body.length) {
               const payload = body.subarray(off);
               this.onMessage?.(topic, payload);
@@ -306,7 +395,7 @@ export class MqttWssBus {
         this._connectBroker(idx + 1);
       } else if (wasConnected) {
         this.onClose?.();
-        setTimeout(() => !this.closed && this._connectBroker(0), 2000);
+        setTimeout(() => !this.closed && this._connectBroker(0), 1200);
       }
     };
 
@@ -315,10 +404,22 @@ export class MqttWssBus {
   }
 
   subscribe(topic) {
+    if (!topic) return;
+    const isNew = !this.subs.has(topic);
     this.subs.add(topic);
-    if (this.connected && this.ws?.readyState === WebSocket.OPEN) {
+    if (isNew && this.connected && this.ws?.readyState === WebSocket.OPEN) {
       try {
         this.ws.send(buildMqttSubscribe(this.pktId++, topic));
+      } catch { /* noop */ }
+    }
+  }
+
+  unsubscribe(topic) {
+    if (!topic || !this.subs.has(topic)) return;
+    this.subs.delete(topic);
+    if (this.connected && this.ws?.readyState === WebSocket.OPEN) {
+      try {
+        this.ws.send(buildMqttUnsubscribe(this.pktId++, topic));
       } catch { /* noop */ }
     }
   }
@@ -333,16 +434,41 @@ export class MqttWssBus {
     }
   }
 
-  close() {
+  getBufferedAmount() {
+    return this.ws?.bufferedAmount || 0;
+  }
+
+  async waitForDrain(highWater = 768 * 1024, lowWater = 256 * 1024) {
+    const ws = this.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN || ws.bufferedAmount < highWater) return;
+    const deadline = performance.now() + 300;
+    while (
+      !this.closed &&
+      this.connected &&
+      this.ws === ws &&
+      ws.readyState === WebSocket.OPEN &&
+      ws.bufferedAmount > lowWater &&
+      performance.now() < deadline
+    ) {
+      await new Promise((r) => setTimeout(r, 8));
+    }
+  }
+
+  close(finalMessages = []) {
     this.closed = true;
     this.connected = false;
     clearInterval(this.pingTimer);
     if (this.ws) {
       try {
         if (this.ws.readyState === WebSocket.OPEN) {
-          this.ws.send(new Uint8Array([0xe0, 0x00])); // DISCONNECT
+          for (const msg of finalMessages) {
+            if (msg?.topic) {
+              this.ws.send(buildMqttPublish(msg.topic, msg.payload));
+            }
+          }
+          this.ws.send(new Uint8Array([0xe0, 0x00])); // DISCONNECT after queued bye frames
         }
-        this.ws.close();
+        this.ws.close(1000);
       } catch { /* noop */ }
       this.ws = null;
     }

@@ -1810,6 +1810,14 @@
   justify-content: center;
 }
 
+.fd-share-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+}
+
 .fd-qr {
   border-radius: 10px;
   border: 1px solid var(--border-subtle);
