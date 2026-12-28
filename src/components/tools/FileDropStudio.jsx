@@ -39,11 +39,14 @@ import {
    ========================================================================== */
 
 const PREFIX = 'dnu-filedrop-v1-';
+const HUB_PREFIX = 'dnu-fd-hub-';
+const TURN_STORAGE_KEY = 'dnu-fd-turn-v1';
 const DIRECT_OPFS_THRESHOLD = 32 * 1024 * 1024;
 const DIRECT_BLOCK_FALLBACK = 64 * 1024;
-const ICE_SERVERS = [
+const BASE_STUN_SERVERS = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun2.l.google.com:19302' },
   { urls: 'stun:stun.cloudflare.com:3478' }
 ];
 
@@ -82,11 +85,153 @@ export function getFileDropSwarmParam() {
   };
 }
 
+export function getFileDropRoomParam() {
+  const m = (window.location.hash || '').match(/[?&]room=([^&#]+)/i);
+  if (!m) return '';
+  try { return decodeURIComponent(m[1]).trim(); } catch { return m[1].trim(); }
+}
+
 const storageBadgeLabel = (mode) => {
   if (mode === 'source-file') return 'File gốc (Zero-RAM)';
   if (mode === 'opfs-worker') return 'OPFS Sync Worker (Siêu tốc)';
   if (mode === 'opfs') return 'OPFS Disk';
   return 'RAM';
+};
+
+const loadCustomTurn = () => {
+  try {
+    const raw = localStorage.getItem(TURN_STORAGE_KEY);
+    if (!raw) return null;
+    const obj = JSON.parse(raw);
+    return obj?.urls ? obj : null;
+  } catch {
+    return null;
+  }
+};
+
+const getActiveIceServers = () => {
+  const custom = loadCustomTurn();
+  if (custom?.urls) {
+    const entry = { urls: custom.urls };
+    if (custom.username) entry.username = custom.username;
+    if (custom.credential) entry.credential = custom.credential;
+    return [...BASE_STUN_SERVERS, entry];
+  }
+  return BASE_STUN_SERVERS;
+};
+
+async function shortRoomHash(input) {
+  try {
+    if (crypto?.subtle) {
+      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+      return Array.from(new Uint8Array(buf))
+        .slice(0, 6)
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    }
+  } catch {
+    // fallback below
+  }
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < input.length; i++) {
+    const c = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(4, '0')}`.slice(0, 12);
+}
+
+const isPrivateIpv4 = (ip) =>
+  /^10\./.test(ip) ||
+  /^127\./.test(ip) ||
+  /^192\.168\./.test(ip) ||
+  /^169\.254\./.test(ip) ||
+  /^172\.(1[6-9]|2\d|3[0-1])\./.test(ip) ||
+  ip === '0.0.0.0';
+
+const maskIpLabel = (ip) => {
+  if (!ip) return '';
+  if (ip.includes('.')) {
+    const p = ip.split('.');
+    return `${p[0]}.${p[1]}.*.*`;
+  }
+  return `${ip.split(':').slice(0, 3).join(':')}::`;
+};
+
+const normalizeIpPrefix = (ip) => {
+  if (!ip) return '';
+  if (ip.includes('.')) return ip.trim();
+  const parts = ip.trim().toLowerCase().split(':').filter(Boolean);
+  return parts.slice(0, 3).join(':');
+};
+
+/* Detect shared router Public IP via WebRTC STUN srflx + ipify fallback (no strict backend needed) */
+function detectPublicNetworkIp() {
+  return new Promise((resolve) => {
+    let settled = false;
+    let pc = null;
+    let ipv6Candidate = '';
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+
+    const finish = (ip) => {
+      if (settled) return;
+      settled = true;
+      try { pc?.close(); } catch { /* noop */ }
+      try { ctrl?.abort(); } catch { /* noop */ }
+      resolve(ip || '');
+    };
+
+    const timer = setTimeout(() => finish(ipv6Candidate), 2600);
+
+    try {
+      pc = new RTCPeerConnection({ iceServers: BASE_STUN_SERVERS });
+      pc.createDataChannel('probe');
+      pc.onicecandidate = (e) => {
+        if (!e?.candidate?.candidate) return;
+        const cand = e.candidate.candidate;
+        if (!cand.includes('typ srflx')) return;
+        const m4 = cand.match(/\b(\d{1,3}(?:\.\d{1,3}){3})\b/);
+        if (m4 && !isPrivateIpv4(m4[1])) {
+          clearTimeout(timer);
+          finish(m4[1]);
+          return;
+        }
+        const m6 = cand.match(/\b([0-9a-f:]+:[0-9a-f:]+)\b/i);
+        if (m6 && !ipv6Candidate) {
+          ipv6Candidate = normalizeIpPrefix(m6[1]);
+        }
+      };
+      pc.createOffer()
+        .then((off) => pc?.setLocalDescription(off))
+        .catch(() => {});
+    } catch {
+      // ignore if RTCPeerConnection is unavailable
+    }
+
+    fetch('https://api.ipify.org?format=json', { signal: ctrl?.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.ip && /^\d{1,3}(?:\.\d{1,3}){3}$/.test(d.ip) && !isPrivateIpv4(d.ip)) {
+          clearTimeout(timer);
+          finish(d.ip);
+        }
+      })
+      .catch(() => {});
+  });
+}
+
+const decodePeerPayload = async (raw) => {
+  if (typeof raw === 'string') return JSON.parse(raw);
+  if (raw instanceof ArrayBuffer || ArrayBuffer.isView(raw)) {
+    const view = raw instanceof ArrayBuffer ? new Uint8Array(raw) : new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+    return JSON.parse(new TextDecoder().decode(view));
+  }
+  if (typeof Blob !== 'undefined' && raw instanceof Blob) {
+    return JSON.parse(await raw.text());
+  }
+  if (raw && typeof raw === 'object') return raw;
+  return null;
 };
 
 /* ---------------- HiDPI Visual Piece Map Canvas ---------------- */
@@ -162,15 +307,17 @@ function InlineQR({ url }) {
 
 export function FileDropStudio({ tool, onNotify }) {
   const initialSwarm = getFileDropSwarmParam();
+  const initialRoomParam = getFileDropRoomParam();
   const [tab, setTab] = useState(() => (tool?.mode === 'torrent' || initialSwarm.code ? 'torrent' : 'direct'));
   const [speedProfile, setSpeedProfile] = useState('turbo');
 
-  const [myCode] = useState(
+  const [myCode, setMyCode] = useState(
     () => sessionStorage.getItem('fd-code') || (() => { const c = randCode(); sessionStorage.setItem('fd-code', c); return c; })()
   );
   const [myName] = useState(
     () => `${ADJ[Math.floor(Math.random() * ADJ.length)]} ${NOUN[Math.floor(Math.random() * NOUN.length)]}`
   );
+  const [peerEpoch, setPeerEpoch] = useState(0);
   const [status, setStatus] = useState('connecting');
   const [peers, setPeers] = useState([]);
   const [joinInput, setJoinInput] = useState('');
@@ -182,6 +329,17 @@ export function FileDropStudio({ tool, onNotify }) {
   const [copied, setCopied] = useState('');
   const [dragOver, setDragOver] = useState(null);
   const [directLargeTip, setDirectLargeTip] = useState(false);
+
+  // Auto-Discovery & Room states
+  const [roomMode, setRoomMode] = useState(() => (initialRoomParam ? 'custom' : 'wifi'));
+  const [customRoomName, setCustomRoomName] = useState(() => initialRoomParam);
+  const [roomInput, setRoomInput] = useState(() => initialRoomParam);
+  const [roomInfo, setRoomInfo] = useState(null); // { hash, label, scope }
+  const [discoveryState, setDiscoveryState] = useState('scanning'); // 'scanning' | 'hub' | 'joined' | 'none'
+  const [discoveredPeers, setDiscoveredPeers] = useState([]); // [{ code, name, kind, status }]
+  const [scanTick, setScanTick] = useState(0);
+  const [showNetSettings, setShowNetSettings] = useState(false);
+  const [turnForm, setTurnForm] = useState(() => loadCustomTurn() || { urls: '', username: '', credential: '' });
 
   // Torrent Swarm states
   const [opfsAvailable] = useState(() => isOpfsSupported());
@@ -206,12 +364,26 @@ export function FileDropStudio({ tool, onNotify }) {
   const ihFilterRef = useRef(initialSwarm.ihPrefix);
   const dirtyRef = useRef(false);
   const speedProfileRef = useRef(speedProfile);
+  const tabRef = useRef(tab);
+  const hubPeerRef = useRef(null);
+  const lobbyConnRef = useRef(null);
+  const hubProbeRef = useRef(null); // { hubId, onUnavailable }
+  const dialingMapRef = useRef(new Map()); // peerId -> timestamp ms
+  const autoTimersRef = useRef(new Map()); // code -> timeoutId
+  const myCodeRef = useRef(myCode);
+  myCodeRef.current = myCode;
 
   useEffect(() => {
     speedProfileRef.current = speedProfile;
   }, [speedProfile]);
 
-  const shareLink = `${window.location.origin}${window.location.pathname}#/tool/filedrop-share?join=${myCode}`;
+  useEffect(() => {
+    tabRef.current = tab;
+  }, [tab]);
+
+  const shareLink = `${window.location.origin}${window.location.pathname}#/tool/filedrop-share?join=${myCode}${
+    roomMode === 'custom' && customRoomName ? `&room=${encodeURIComponent(customRoomName)}` : ''
+  }`;
 
   useEffect(() => {
     QRCode.toDataURL(shareLink, { margin: 1, width: 220, color: { dark: '#0f172a', light: '#ffffff' } })
@@ -541,14 +713,15 @@ export function FileDropStudio({ tool, onNotify }) {
     onNotify?.(`Đã chuyển chế độ ${prof.label}`);
   }, [ensurePeerLanes, myCode, onNotify, scheduleSwarm, sendControl, syncSwarmsUI]);
 
-  const connectTo = useCallback((rawCode, autoDownloadFromPeer = false) => {
+  const connectTo = useCallback((rawCode, autoDownloadFromPeer = false, opts = {}) => {
+    const { silent = false } = opts || {};
     const clean = extractSixCode(rawCode);
-    if (!peerRef.current || !clean) {
-      onNotify?.('Mã thiết bị gồm 6 ký tự hoặc dán link FileDrop (VD: K7Q2MX)');
+    if (!peerRef.current || peerRef.current.destroyed || !clean) {
+      if (!silent) onNotify?.('Mã thiết bị gồm 6 ký tự hoặc dán link FileDrop (VD: K7Q2MX)');
       return;
     }
-    if (clean === myCode) {
-      onNotify?.('Đây là mã của chính bạn');
+    if (clean === myCodeRef.current) {
+      if (!silent) onNotify?.('Đây là mã của chính bạn');
       return;
     }
     const id = PREFIX + clean;
@@ -563,18 +736,58 @@ export function FileDropStudio({ tool, onNotify }) {
       }
       return;
     }
-    const conn = peerRef.current.connect(id, {
-      label: 'dt-main',
-      serialization: 'raw',
-      reliable: true
-    });
+
+    const now = Date.now();
+    const lastDial = dialingMapRef.current.get(id) || 0;
+    if (now - lastDial < 3500) return;
+    dialingMapRef.current.set(id, now);
+
+    setDiscoveredPeers((prev) =>
+      prev.map((d) => (d.code === clean ? { ...d, status: 'connecting' } : d))
+    );
+
+    let conn;
+    try {
+      conn = peerRef.current.connect(id, {
+        label: 'dt-main',
+        serialization: 'raw',
+        reliable: true,
+        metadata: { code: myCodeRef.current, name: myName, kind: deviceKind() }
+      });
+    } catch {
+      dialingMapRef.current.delete(id);
+      return;
+    }
+
     wireConnRef.current?.(conn);
+
+    // Watch ICE state for firewall / NAT troubleshooting
+    const checkPc = () => {
+      const pc = conn.peerConnection;
+      if (!pc) return;
+      pc.addEventListener('iceconnectionstatechange', () => {
+        if (pc.iceConnectionState === 'failed') {
+          dialingMapRef.current.delete(id);
+          setDiscoveredPeers((prev) =>
+            prev.map((d) => (d.code === clean ? { ...d, status: 'retry' } : d))
+          );
+        }
+      });
+    };
+    setTimeout(checkPc, 120);
+
     setTimeout(() => {
-      if (!connsRef.current[id]) {
-        onNotify?.(`Không kết nối được tới ${clean}. Kiểm tra thiết bị kia đang mở FileDrop.`);
+      if (!connsRef.current[id]?.open) {
+        dialingMapRef.current.delete(id);
+        setDiscoveredPeers((prev) =>
+          prev.map((d) => (d.code === clean ? { ...d, status: 'retry' } : d))
+        );
+        if (!silent) {
+          onNotify?.(`Không kết nối được tới ${clean}. Kiểm tra 2 máy cùng Wi-Fi hoặc dùng Phòng chung / cấu hình TURN.`);
+        }
       }
     }, 9000);
-  }, [availableTorrents, myCode, onNotify, sendControl]);
+  }, [availableTorrents, myName, onNotify, sendControl]);
 
   /* ---------------- Start / Join Swarm Runtime ---------------- */
   const registerSwarm = useCallback(async (meta, { sourceFile = null, initialHave = null, seeders = [] } = {}) => {
@@ -611,10 +824,16 @@ export function FileDropStudio({ tool, onNotify }) {
     saveSwarmProgress(meta, have, Array.from(runtime.knownSeeders));
     setSavedResumables(loadSavedSwarms());
 
+    const prof = SPEED_PROFILES[speedProfileRef.current] || SPEED_PROFILES.turbo;
     const bfB64 = bitfieldToBase64(have);
     const haveCount = countPieces(have, meta.pieceCount);
-    for (const conn of Object.values(connsRef.current)) {
+    for (const [pid, conn] of Object.entries(connsRef.current)) {
       if (!conn?.open) continue;
+      if (myCode < pid.replace(PREFIX, '')) {
+        ensurePeerLanes(pid, prof.lanes);
+      } else {
+        sendControl(conn, { type: 't-want-lanes', lanes: prof.lanes });
+      }
       sendControl(conn, {
         type: 't-announce',
         infoHash: meta.infoHash,
@@ -638,7 +857,7 @@ export function FileDropStudio({ tool, onNotify }) {
     syncSwarmsUI();
     scheduleSwarm(meta.infoHash);
     return runtime;
-  }, [myCode, myName, scheduleSwarm, sendControl, syncSwarmsUI]);
+  }, [ensurePeerLanes, myCode, myName, scheduleSwarm, sendControl, syncSwarmsUI]);
 
   /* ---------------- Shared Binary Chunk Completion Handler ---------------- */
   const handleBinaryPayload = useCallback(async (conn, frame) => {
@@ -895,15 +1114,26 @@ export function FileDropStudio({ tool, onNotify }) {
   /* ---------------- DataConnection Wiring (Raw String + Binary) ---------------- */
   const wireConn = useCallback((conn) => {
     let opened = false;
+    const peerCode = conn.peer.replace(PREFIX, '');
+    const metaHint = conn.metadata && typeof conn.metadata === 'object' ? conn.metadata : null;
+    if (metaHint?.name && !peerMetaRef.current[conn.peer]) {
+      peerMetaRef.current[conn.peer] = { code: peerCode, name: metaHint.name, kind: metaHint.kind || 'desktop' };
+    }
+
     const onOpen = () => {
       if (opened) return;
       opened = true;
+      dialingMapRef.current.delete(conn.peer);
       if (conn.dataChannel) conn.dataChannel.binaryType = 'arraybuffer';
       const lanes = peerLanesRef.current.get(conn.peer) || [];
       if (!lanes.includes(conn)) {
         lanes.push(conn);
         peerLanesRef.current.set(conn.peer, lanes);
       }
+
+      setDiscoveredPeers((prev) =>
+        prev.map((d) => (d.code === peerCode ? { ...d, status: 'connected' } : d))
+      );
 
       const isPrimary = conn.label === 'dt-main' || !connsRef.current[conn.peer]?.open;
       if (isPrimary) {
@@ -923,7 +1153,7 @@ export function FileDropStudio({ tool, onNotify }) {
             size: s.meta.size,
             pieceSize: s.meta.pieceSize,
             pieceCount: s.meta.pieceCount,
-            senderCode: myCode,
+            senderCode: myCodeRef.current,
             senderName: myName,
             haveCount: haveCnt
           });
@@ -932,12 +1162,14 @@ export function FileDropStudio({ tool, onNotify }) {
               type: 't-bitfield',
               infoHash: s.meta.infoHash,
               bitfieldB64: bitfieldToBase64(s.have),
-              senderCode: myCode
+              senderCode: myCodeRef.current
             });
           }
         }
-        const prof = SPEED_PROFILES[speedProfileRef.current] || SPEED_PROFILES.turbo;
-        ensurePeerLanes(conn.peer, prof.lanes);
+        if (swarmsRef.current.size > 0) {
+          const prof = SPEED_PROFILES[speedProfileRef.current] || SPEED_PROFILES.turbo;
+          ensurePeerLanes(conn.peer, prof.lanes);
+        }
       }
       drainLaneQueue(conn);
       dirtyRef.current = true;
@@ -971,6 +1203,7 @@ export function FileDropStudio({ tool, onNotify }) {
     });
 
     const drop = () => {
+      dialingMapRef.current.delete(conn.peer);
       const remaining = (peerLanesRef.current.get(conn.peer) || []).filter((c) => c !== conn && c.open);
       if (remaining.length > 0) {
         peerLanesRef.current.set(conn.peer, remaining);
@@ -986,6 +1219,9 @@ export function FileDropStudio({ tool, onNotify }) {
       delete peerMetaRef.current[conn.peer];
       uploadQueuesRef.current.delete(conn.peer);
       setPeers((list) => list.filter((p) => p.id !== conn.peer));
+      setDiscoveredPeers((prev) =>
+        prev.map((d) => (d.code === peerCode ? { ...d, status: 'discovered' } : d))
+      );
       setAvailableTorrents((list) => list.filter((a) => a.peerId !== conn.peer));
       for (const s of swarmsRef.current.values()) {
         s.peerBitfields.delete(conn.peer);
@@ -1000,44 +1236,497 @@ export function FileDropStudio({ tool, onNotify }) {
 
     conn.on('close', drop);
     conn.on('error', drop);
-  }, [drainLaneQueue, ensurePeerLanes, handleBinaryPayload, handleControl, myCode, myName, scheduleSwarm, sendControl]);
+  }, [drainLaneQueue, ensurePeerLanes, handleBinaryPayload, handleControl, myName, scheduleSwarm, sendControl]);
 
   useEffect(() => {
     wireConnRef.current = wireConn;
   }, [wireConn]);
 
-  /* ---------------- Init PeerJS with Redundant Fast STUN ---------------- */
+  /* ---------------- Init PeerJS with Auto-Rotate ID, STUN/TURN & Hash Join ---------------- */
   useEffect(() => {
-    const peer = new Peer(PREFIX + myCode, {
+    setStatus('connecting');
+    const codeForPeer = myCodeRef.current;
+    const peer = new Peer(PREFIX + codeForPeer, {
       debug: 0,
-      config: { iceServers: ICE_SERVERS }
+      config: { iceServers: getActiveIceServers() }
     });
     peerRef.current = peer;
-    peer.on('open', () => {
-      setStatus('online');
+
+    const triggerUrlJoin = () => {
       const sw = getFileDropSwarmParam();
       const join = getFileDropJoinCode();
-      if (sw.code && sw.code !== myCode) {
+      const rm = getFileDropRoomParam();
+      if (rm) {
+        setRoomMode('custom');
+        setCustomRoomName(rm);
+        setRoomInput(rm);
+      }
+      if (sw.code && sw.code !== myCodeRef.current) {
         ihFilterRef.current = sw.ihPrefix;
+        setTab('torrent');
         setTimeout(() => connectTo(sw.code, true), 250);
-      } else if (join && join !== myCode) {
+      } else if (join && join !== myCodeRef.current) {
         setTimeout(() => connectTo(join, false), 250);
       }
+    };
+
+    peer.on('open', () => {
+      setStatus('online');
+      triggerUrlJoin();
     });
+
     peer.on('connection', (conn) => wireConnRef.current?.(conn));
+
     peer.on('error', (err) => {
-      if (err.type === 'peer-unavailable') onNotify?.('Thiết bị đó không trực tuyến.');
-      else if (err.type === 'unavailable-id') setStatus('error');
-      else if (['network', 'server-error', 'socket-error'].includes(err.type)) setStatus('error');
+      const msg = err?.message || '';
+      const probe = hubProbeRef.current;
+      if (err.type === 'peer-unavailable') {
+        if (probe?.hubId && msg.includes(probe.hubId)) {
+          probe.onUnavailable?.();
+          return;
+        }
+        if (msg.includes(HUB_PREFIX)) return;
+        const m = msg.match(new RegExp(`${PREFIX}([A-Z0-9]{6})`, 'i'));
+        const missingCode = m ? m[1].toUpperCase() : '';
+        if (missingCode) {
+          dialingMapRef.current.delete(PREFIX + missingCode);
+          setDiscoveredPeers((prev) => prev.filter((d) => d.code !== missingCode));
+        }
+        onNotify?.(missingCode ? `Thiết bị ${missingCode} không còn trực tuyến.` : 'Thiết bị đó không trực tuyến.');
+        return;
+      }
+      if (err.type === 'unavailable-id') {
+        // Duplicate tab or fast refresh — rotate code cleanly and reconnect
+        const fresh = randCode();
+        sessionStorage.setItem('fd-code', fresh);
+        setMyCode(fresh);
+        setPeerEpoch((n) => n + 1);
+        return;
+      }
+      if (['network', 'server-error', 'socket-error'].includes(err.type)) {
+        setStatus('error');
+      }
     });
+
     peer.on('disconnected', () => {
-      try { peer.reconnect(); } catch { /* noop */ }
+      if (!peer.destroyed) {
+        try { peer.reconnect(); } catch { setStatus('error'); }
+      }
     });
+
+    const onHashJoin = () => {
+      if (peer.open) triggerUrlJoin();
+    };
+    window.addEventListener('hashchange', onHashJoin);
+
     return () => {
-      peer.destroy();
+      window.removeEventListener('hashchange', onHashJoin);
+      try { peer.destroy(); } catch { /* noop */ }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [peerEpoch]);
+
+  /* ---------------- Compute Room Hash (Same Wi-Fi IP or Custom Room) ---------------- */
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      if (roomMode === 'custom' && customRoomName.trim()) {
+        const cleanRoom = customRoomName.trim().toLowerCase().replace(/\s+/g, '-');
+        const hash = await shortRoomHash(`dnu-fd-room:${cleanRoom}`);
+        if (!cancelled) {
+          setRoomInfo({
+            hash,
+            scope: `room:${cleanRoom}`,
+            label: `Phòng chung "${customRoomName.trim()}"`
+          });
+        }
+        return;
+      }
+
+      setDiscoveryState('scanning');
+      const ip = await detectPublicNetworkIp();
+      if (cancelled) return;
+      if (ip) {
+        const hash = await shortRoomHash(`dnu-fd-wifi:${ip}`);
+        if (!cancelled) {
+          setRoomInfo({
+            hash,
+            scope: `wifi:${ip}`,
+            label: `Cùng Wi-Fi (${maskIpLabel(ip)})`
+          });
+        }
+      } else {
+        const hash = await shortRoomHash('dnu-fd-same-browser-only');
+        if (!cancelled) {
+          setRoomInfo({
+            hash,
+            scope: 'local',
+            label: 'Không lấy được IP mạng — dùng Phòng chung hoặc Mã 6 ký tự'
+          });
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [roomMode, customRoomName, scanTick]);
+
+  /* ---------------- Auto-Discovery Bus (BroadcastChannel + PeerJS Room Hub) ---------------- */
+  useEffect(() => {
+    if (status !== 'online' || !roomInfo?.hash || !peerRef.current || peerRef.current.destroyed) {
+      return undefined;
+    }
+
+    const token = { cancelled: false };
+    const codeNow = myCodeRef.current;
+    const roomHash = roomInfo.hash;
+    const charSum = codeNow.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+    setDiscoveredPeers([]);
+
+    const cleanupAutoTimers = () => {
+      for (const tid of autoTimersRef.current.values()) clearTimeout(tid);
+      autoTimersRef.current.clear();
+    };
+
+    const registerMember = (m) => {
+      if (token.cancelled || !m?.code || m.code === myCodeRef.current) return;
+      const targetId = PREFIX + m.code;
+      const isAlreadyOpen = Boolean(connsRef.current[targetId]?.open);
+
+      setDiscoveredPeers((prev) => {
+        const nextStatus = isAlreadyOpen ? 'connected' : prev.find((x) => x.code === m.code)?.status || 'connecting';
+        const rest = prev.filter((x) => x.code !== m.code);
+        return [...rest, { code: m.code, name: m.name || 'Thiết bị', kind: m.kind || 'desktop', status: nextStatus }];
+      });
+
+      if (isAlreadyOpen) return;
+
+      const existingTimer = autoTimersRef.current.get(m.code);
+      if (existingTimer) clearTimeout(existingTimer);
+
+      // Deterministic primary initiator (smaller code calls immediately); larger code follows up after 1.5s if asymmetric NAT dropped first attempt
+      const delay = myCodeRef.current < m.code ? 90 : 1450;
+      const tid = setTimeout(() => {
+        autoTimersRef.current.delete(m.code);
+        if (token.cancelled || connsRef.current[targetId]?.open) return;
+        connectTo(m.code, tabRef.current === 'torrent', { silent: true });
+      }, delay);
+      autoTimersRef.current.set(m.code, tid);
+    };
+
+    const unregisterMember = (code) => {
+      if (!code) return;
+      const tid = autoTimersRef.current.get(code);
+      if (tid) {
+        clearTimeout(tid);
+        autoTimersRef.current.delete(code);
+      }
+      setDiscoveredPeers((prev) => prev.filter((x) => x.code !== code));
+    };
+
+    // Bus 1: Same-browser tabs instant discovery
+    let bc = null;
+    let bcTimer = null;
+    try {
+      bc = new BroadcastChannel('dnu-fd-tabs-v1');
+      bc.onmessage = (ev) => {
+        const d = ev.data;
+        if (!d || d.roomHash !== roomHash || d.code === myCodeRef.current) return;
+        if (d.type === 'tab-hi') {
+          registerMember({ code: d.code, name: d.name, kind: d.kind });
+          if (!d.reply) {
+            bc.postMessage({ type: 'tab-hi', reply: true, roomHash, code: myCodeRef.current, name: myName, kind: deviceKind() });
+          }
+        } else if (d.type === 'tab-bye') {
+          unregisterMember(d.code);
+        }
+      };
+      const announceTab = () => {
+        if (!token.cancelled) {
+          bc.postMessage({ type: 'tab-hi', roomHash, code: myCodeRef.current, name: myName, kind: deviceKind() });
+        }
+      };
+      announceTab();
+      bcTimer = setInterval(announceTab, 5000);
+    } catch {
+      // BroadcastChannel unavailable in older embedded WebViews
+    }
+
+    // Bus 2: Network / Same-Room Discovery via PeerJS Deterministic Hub (zero custom backend)
+    const tearDownLobby = () => {
+      hubProbeRef.current = null;
+      if (lobbyConnRef.current) {
+        try { lobbyConnRef.current.close(); } catch { /* noop */ }
+        lobbyConnRef.current = null;
+      }
+      if (hubPeerRef.current) {
+        try { hubPeerRef.current.destroy(); } catch { /* noop */ }
+        hubPeerRef.current = null;
+      }
+    };
+
+    let pingTimer = null;
+    let stepTimer = null;
+
+    const claimHub = (slot) => {
+      if (token.cancelled) return;
+      tearDownLobby();
+      const hubId = `${HUB_PREFIX}${roomHash}-${slot}`;
+      const hub = new Peer(hubId, {
+        debug: 0,
+        config: { iceServers: getActiveIceServers() }
+      });
+      hubPeerRef.current = hub;
+
+      const hubMembers = new Map(); // remotePeerId -> { code, name, kind, conn }
+      const sendToConn = (c, obj) => {
+        if (!c?.open) return;
+        const payload = JSON.stringify(obj);
+        try {
+          if (c.dataChannel && c.dataChannel.readyState === 'open') c.dataChannel.send(payload);
+          else c.send(payload);
+        } catch { /* noop */ }
+      };
+
+      const snapshotRoster = () => {
+        const list = [{ code: myCodeRef.current, name: myName, kind: deviceKind() }];
+        for (const entry of hubMembers.values()) {
+          if (entry.code !== myCodeRef.current) {
+            list.push({ code: entry.code, name: entry.name, kind: entry.kind });
+          }
+        }
+        return list;
+      };
+
+      hub.on('open', () => {
+        if (token.cancelled) {
+          try { hub.destroy(); } catch { /* noop */ }
+          return;
+        }
+        setDiscoveryState('hub');
+      });
+
+      hub.on('connection', (conn) => {
+        if (token.cancelled) return;
+        const rCode = (conn.metadata?.code || conn.peer.replace(PREFIX, '')).toUpperCase();
+        const rName = conn.metadata?.name || 'Thiết bị';
+        const rKind = conn.metadata?.kind || 'desktop';
+        registerMember({ code: rCode, name: rName, kind: rKind });
+
+        let openedLobby = false;
+        const onLobbyOpen = () => {
+          if (openedLobby || token.cancelled) return;
+          openedLobby = true;
+          if (conn.dataChannel) conn.dataChannel.binaryType = 'arraybuffer';
+          const memberObj = { code: rCode, name: rName, kind: rKind };
+          hubMembers.set(conn.peer, { ...memberObj, conn });
+
+          sendToConn(conn, { type: 'lobby-roster', members: snapshotRoster() });
+          for (const [pid, other] of hubMembers.entries()) {
+            if (pid !== conn.peer && other.conn?.open) {
+              sendToConn(other.conn, { type: 'lobby-joined', member: memberObj });
+            }
+          }
+        };
+
+        if (conn.open) onLobbyOpen();
+        conn.on('open', onLobbyOpen);
+        conn.on('data', async (raw) => {
+          try {
+            const msg = await decodePeerPayload(raw);
+            if (msg?.type === 'lobby-refresh') {
+              sendToConn(conn, { type: 'lobby-roster', members: snapshotRoster() });
+            } else if (msg?.type === 'lobby-ping') {
+              sendToConn(conn, { type: 'lobby-pong', t: Date.now() });
+            }
+          } catch { /* ignore */ }
+        });
+
+        const dropMember = () => {
+          const ex = hubMembers.get(conn.peer);
+          if (!ex) return;
+          hubMembers.delete(conn.peer);
+          unregisterMember(ex.code);
+          for (const other of hubMembers.values()) {
+            if (other.conn?.open) {
+              sendToConn(other.conn, { type: 'lobby-left', code: ex.code });
+            }
+          }
+        };
+        conn.on('close', dropMember);
+        conn.on('error', dropMember);
+      });
+
+      hub.on('error', (err) => {
+        if (token.cancelled) return;
+        if (err.type === 'unavailable-id') {
+          try { hub.destroy(); } catch { /* noop */ }
+          hubPeerRef.current = null;
+          stepTimer = setTimeout(() => joinOrHostSlot(slot), 280);
+        }
+      });
+
+      hub.on('disconnected', () => {
+        if (!token.cancelled && !hub.destroyed) {
+          try { hub.reconnect(); } catch { /* noop */ }
+        }
+      });
+    };
+
+    const joinOrHostSlot = (slot = 0) => {
+      if (token.cancelled || !peerRef.current || peerRef.current.destroyed || !peerRef.current.open) return;
+      tearDownLobby();
+      clearInterval(pingTimer);
+
+      if (roomInfo.scope === 'local') {
+        setDiscoveryState('none');
+        return;
+      }
+
+      setDiscoveryState('scanning');
+      const hubId = `${HUB_PREFIX}${roomHash}-${slot}`;
+      let handled = false;
+      let ghostTimeout = null;
+      let lcDropped = false;
+
+      hubProbeRef.current = {
+        hubId,
+        onUnavailable: () => {
+          if (handled || token.cancelled) return;
+          handled = true;
+          clearTimeout(ghostTimeout);
+          hubProbeRef.current = null;
+          const jitter = 40 + (charSum % 6) * 55;
+          stepTimer = setTimeout(() => claimHub(slot), jitter);
+        }
+      };
+
+      let lc;
+      try {
+        lc = peerRef.current.connect(hubId, {
+          label: 'dt-lobby',
+          serialization: 'raw',
+          reliable: true,
+          metadata: { code: myCodeRef.current, name: myName, kind: deviceKind() }
+        });
+      } catch {
+        claimHub(slot);
+        return;
+      }
+      lobbyConnRef.current = lc;
+
+      // Guard against ghost Hub PeerID left behind by an abruptly killed browser tab
+      ghostTimeout = setTimeout(() => {
+        if (handled || token.cancelled) return;
+        handled = true;
+        hubProbeRef.current = null;
+        const nextSlot = (slot + 1) % 3;
+        joinOrHostSlot(nextSlot);
+      }, 2200);
+
+      let lcOpened = false;
+      let lastPongAt = Date.now();
+
+      const onLcDrop = () => {
+        if (lcDropped) return;
+        lcDropped = true;
+        clearTimeout(ghostTimeout);
+        clearInterval(pingTimer);
+        if (token.cancelled) return;
+        if (!lcOpened) return; // handled by timeout or peer-unavailable
+        const backoff = 160 + (charSum % 6) * 120;
+        stepTimer = setTimeout(() => joinOrHostSlot(0), backoff);
+      };
+
+      const onLcOpen = () => {
+        if (lcOpened || token.cancelled) return;
+        lcOpened = true;
+        handled = true;
+        lastPongAt = Date.now();
+        clearTimeout(ghostTimeout);
+        hubProbeRef.current = null;
+        if (lc.dataChannel) lc.dataChannel.binaryType = 'arraybuffer';
+        setDiscoveryState('joined');
+
+        const bindIceMonitor = () => {
+          const pc = lc.peerConnection;
+          if (!pc) return;
+          pc.addEventListener('iceconnectionstatechange', () => {
+            if (pc.iceConnectionState === 'disconnected' || pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') {
+              onLcDrop();
+            }
+          });
+        };
+        setTimeout(bindIceMonitor, 80);
+
+        pingTimer = setInterval(() => {
+          if (token.cancelled || lcDropped) return;
+          if (!lc.open || Date.now() - lastPongAt > 6500) {
+            onLcDrop();
+            return;
+          }
+          try {
+            const p = JSON.stringify({ type: 'lobby-ping', code: myCodeRef.current });
+            if (lc.dataChannel?.readyState === 'open') lc.dataChannel.send(p);
+            else lc.send(p);
+          } catch {
+            onLcDrop();
+          }
+        }, 3000);
+      };
+
+      if (lc.open) onLcOpen();
+      lc.on('open', onLcOpen);
+
+      lc.on('data', async (raw) => {
+        if (token.cancelled) return;
+        lastPongAt = Date.now();
+        try {
+          const msg = await decodePeerPayload(raw);
+          if (!msg?.type) return;
+          if (msg.type === 'lobby-roster' && Array.isArray(msg.members)) {
+            msg.members.forEach((m) => registerMember(m));
+          } else if (msg.type === 'lobby-joined' && msg.member) {
+            registerMember(msg.member);
+          } else if (msg.type === 'lobby-left' && msg.code) {
+            unregisterMember(msg.code);
+          }
+        } catch { /* ignore */ }
+      });
+
+      lc.on('close', onLcDrop);
+      lc.on('error', onLcDrop);
+    };
+
+    joinOrHostSlot(0);
+
+    const onUnload = () => {
+      if (bc) {
+        try { bc.postMessage({ type: 'tab-bye', roomHash, code: myCodeRef.current }); } catch { /* noop */ }
+      }
+      tearDownLobby();
+    };
+    window.addEventListener('pagehide', onUnload);
+    window.addEventListener('beforeunload', onUnload);
+
+    return () => {
+      token.cancelled = true;
+      window.removeEventListener('pagehide', onUnload);
+      window.removeEventListener('beforeunload', onUnload);
+      clearInterval(bcTimer);
+      clearInterval(pingTimer);
+      clearTimeout(stepTimer);
+      cleanupAutoTimers();
+      if (bc) {
+        try {
+          bc.postMessage({ type: 'tab-bye', roomHash, code: codeNow });
+          bc.close();
+        } catch { /* noop */ }
+      }
+      tearDownLobby();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status, peerEpoch, roomInfo?.hash, scanTick]);
 
   /* ---------------- 1s Speed / Watchdog + 250ms UI Flush ---------------- */
   useEffect(() => {
@@ -1219,6 +1908,50 @@ export function FileDropStudio({ tool, onNotify }) {
   };
 
   const activeSavedList = savedResumables.filter((entry) => !swarms.some((s) => s.infoHash === entry.meta?.infoHash));
+  const pendingDiscovered = discoveredPeers.filter(
+    (d) => !peers.some((p) => p.code === d.code)
+  );
+  const discoveryStatusText =
+    discoveryState === 'hub' || discoveryState === 'joined'
+      ? `Đang quét tự động · ${roomInfo?.label || 'Cùng Wi-Fi'}`
+      : discoveryState === 'none'
+      ? roomInfo?.label || 'Nhập Phòng chung hoặc Mã 6 ký tự'
+      : 'Đang dò mạng Wi-Fi để tự tìm thiết bị...';
+
+  const applyCustomRoom = (e) => {
+    e.preventDefault();
+    const cleaned = roomInput.trim();
+    if (!cleaned) {
+      setRoomMode('wifi');
+      setCustomRoomName('');
+      setScanTick((n) => n + 1);
+      onNotify?.('Đã chuyển về chế độ tự tìm cùng Wi-Fi');
+      return;
+    }
+    setRoomMode('custom');
+    setCustomRoomName(cleaned);
+    onNotify?.(`Đã vào Phòng chung "${cleaned}" — các máy cùng tên phòng sẽ tự nhận nhau!`);
+  };
+
+  const handleSaveTurn = (e) => {
+    e.preventDefault();
+    if (!turnForm.urls.trim()) {
+      localStorage.removeItem(TURN_STORAGE_KEY);
+      setTurnForm({ urls: '', username: '', credential: '' });
+      setShowNetSettings(false);
+      setPeerEpoch((n) => n + 1);
+      onNotify?.('Đã xoá TURN tuỳ chỉnh, dùng STUN mặc định.');
+      return;
+    }
+    localStorage.setItem(TURN_STORAGE_KEY, JSON.stringify({
+      urls: turnForm.urls.trim(),
+      username: turnForm.username.trim(),
+      credential: turnForm.credential.trim()
+    }));
+    setShowNetSettings(false);
+    setPeerEpoch((n) => n + 1);
+    onNotify?.('Đã lưu TURN Server & khởi động lại kết nối WebRTC!');
+  };
 
   return (
     <div className="fd-shell">
@@ -1274,6 +2007,91 @@ export function FileDropStudio({ tool, onNotify }) {
         </div>
       </div>
 
+      {/* Auto-Discovery & Shared Room Bar (Works across Same Wi-Fi, Multiple Tabs, or 4G<->Wi-Fi Rooms) */}
+      <div className="fd-discovery-bar">
+        <div className="fd-discovery-info">
+          <span className={`fd-discovery-pill ${discoveryState === 'hub' || discoveryState === 'joined' ? 'ok' : ''}`}>
+            <span className="dot" />
+            <span>{discoveryStatusText}</span>
+          </span>
+          <span className="fd-hint">
+            {roomMode === 'wifi'
+              ? 'Nếu 1 máy dùng 4G hoặc khác mạng Wi-Fi trường, hãy nhập cùng tên Phòng chung bên cạnh.'
+              : 'Mọi thiết bị nhập cùng tên Phòng chung sẽ tự nhận nhau bất kể Wi-Fi hay 4G.'}
+          </span>
+        </div>
+
+        <div className="fd-discovery-controls">
+          {roomMode === 'custom' && (
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              onClick={() => {
+                setRoomMode('wifi');
+                setCustomRoomName('');
+                setRoomInput('');
+                setScanTick((n) => n + 1);
+              }}
+            >
+              Về Wi-Fi tự động
+            </button>
+          )}
+          <form className="fd-room-form" onSubmit={applyCustomRoom}>
+            <input
+              value={roomInput}
+              onChange={(e) => setRoomInput(e.target.value)}
+              placeholder="Tên phòng chung (VD: dnu123)"
+              aria-label="Tên phòng chung để các máy tự nhận nhau"
+            />
+            <button type="submit" className="btn-secondary btn-sm">Vào phòng</button>
+          </form>
+          <button
+            type="button"
+            className="btn-secondary btn-sm"
+            onClick={() => setScanTick((n) => n + 1)}
+            title="Quét lại thiết bị cùng mạng"
+          >
+            <RefreshCw size={13} /> <span>Quét lại</span>
+          </button>
+          <button
+            type="button"
+            className="btn-secondary btn-sm"
+            onClick={() => setShowNetSettings((v) => !v)}
+            title="Cấu hình TURN Relay khi mạng trường/4G chặn WebRTC"
+          >
+            TURN
+          </button>
+        </div>
+      </div>
+
+      {showNetSettings && (
+        <form className="fd-turn-panel" onSubmit={handleSaveTurn}>
+          <div className="fd-turn-head">
+            <strong>Cấu hình TURN Relay dự phòng (tùy chọn cho mạng chặn Symmetric NAT / Firewall)</strong>
+            <span className="fd-hint">Nếu 2 máy thấy nhau nhưng kẹt "Đang bắt tay WebRTC", điền TURN server (VD: từ metered.ca miễn phí 20GB).</span>
+          </div>
+          <div className="fd-turn-fields">
+            <input
+              value={turnForm.urls}
+              onChange={(e) => setTurnForm((f) => ({ ...f, urls: e.target.value }))}
+              placeholder="turn:a.relay.metered.ca:443?transport=tcp"
+            />
+            <input
+              value={turnForm.username}
+              onChange={(e) => setTurnForm((f) => ({ ...f, username: e.target.value }))}
+              placeholder="Username (tuỳ chọn)"
+            />
+            <input
+              type="password"
+              value={turnForm.credential}
+              onChange={(e) => setTurnForm((f) => ({ ...f, credential: e.target.value }))}
+              placeholder="Credential / Password"
+            />
+            <button type="submit" className="btn-primary btn-sm">Lưu &amp; Áp dụng</button>
+          </div>
+        </form>
+      )}
+
       {/* ==================== TAB 1: DIRECT DROP 1-1 ==================== */}
       {tab === 'direct' && (
         <>
@@ -1303,7 +2121,7 @@ export function FileDropStudio({ tool, onNotify }) {
                 </button>
               </div>
               {qr && <img className="fd-qr" src={qr} alt="QR mời kết nối" width={150} height={150} />}
-              <p className="fd-hint">Quét QR bằng điện thoại hoặc mở link trên máy khác để kết nối.</p>
+              <p className="fd-hint">Quét QR bằng điện thoại hoặc cùng mở FileDrop trên 1 Wi-Fi / Phòng chung để tự nhận diện.</p>
             </div>
 
             <div className="fd-peers">
@@ -1315,10 +2133,35 @@ export function FileDropStudio({ tool, onNotify }) {
                 </form>
               </div>
 
+              {pendingDiscovered.length > 0 && (
+                <div className="fd-nearby-list">
+                  {pendingDiscovered.map((d) => (
+                    <div key={d.code} className="fd-nearby-item">
+                      <span className="fd-nearby-icon">{d.kind === 'mobile' ? <Smartphone size={16} /> : <Laptop size={16} />}</span>
+                      <div className="fd-nearby-meta">
+                        <strong>Tìm thấy: {d.name} <span className="mono-text">({d.code})</span></strong>
+                        <small>
+                          {d.status === 'retry'
+                            ? 'Bắt tay WebRTC chậm hoặc bị tường lửa / Symmetric NAT chặn — thử nối lại hoặc kiểm tra 2 máy cùng Wi-Fi.'
+                            : 'Đang tự động thiết lập kênh truyền P2P tốc độ cao...'}
+                        </small>
+                      </div>
+                      <button type="button" className="btn-primary btn-sm" onClick={() => connectTo(d.code, false)}>
+                        {d.status === 'retry' ? 'Thử lại' : 'Kết nối ngay'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               {peers.length === 0 ? (
                 <div className="fd-empty">
                   <div className="fd-radar"><span /><span /><span /></div>
-                  <p>Đang chờ bạn bè… Mở link mời hoặc nhập mã thiết bị của họ.</p>
+                  <p>
+                    {pendingDiscovered.length > 0
+                      ? 'Đã phát hiện thiết bị gần đây — đang hoàn tất bắt tay WebRTC...'
+                      : 'Đang quét tự động trong cùng mạng Wi-Fi... Hoặc nhập tên Phòng chung / Mã 6 ký tự / quét QR nếu dùng 2 mạng khác nhau (VD: Wi-Fi và 4G).'}
+                  </p>
                 </div>
               ) : (
                 <div className="fd-peer-grid">
@@ -1435,7 +2278,7 @@ export function FileDropStudio({ tool, onNotify }) {
             <div className="ts-join-card">
               <div className="fd-peers-head">
                 <h3>Tham gia Swarm / Tải Torrent</h3>
-                <span className="fd-hint"><Users size={13} /> {peers.length} peer</span>
+                <span className="fd-hint"><Users size={13} /> {peers.length} peer đã nối</span>
               </div>
               <form
                 className="ts-join-form"
@@ -1472,6 +2315,26 @@ export function FileDropStudio({ tool, onNotify }) {
                 </label>
                 <span className="fd-hint">Mã thiết bị của bạn: <b className="mono-text">{myCode}</b></span>
               </div>
+
+              {(peers.length > 0 || pendingDiscovered.length > 0) && (
+                <div className="ts-peer-chips" style={{ marginTop: 4 }}>
+                  {peers.map((p) => (
+                    <span key={p.id} className="ts-peer-chip seed">
+                      {p.name} ({p.code}) · Đã nối P2P
+                    </span>
+                  ))}
+                  {pendingDiscovered.map((d) => (
+                    <button
+                      key={d.code}
+                      type="button"
+                      className="ts-peer-chip fd-chip-btn"
+                      onClick={() => connectTo(d.code, true)}
+                    >
+                      {d.name} ({d.code}) · {d.status === 'retry' ? 'Thử nối lại' : 'Đang bắt tay...'}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 
@@ -1672,7 +2535,13 @@ export function FileDropStudio({ tool, onNotify }) {
       )}
 
       {status === 'error' && (
-        <div className="fd-error"><X size={14} /> Không kết nối được máy chủ bắt tay PeerJS. Kiểm tra mạng / tường lửa rồi tải lại trang.</div>
+        <div className="fd-error">
+          <X size={14} />
+          <span>Không kết nối được máy chủ bắt tay PeerJS. Kiểm tra mạng / tường lửa rồi thử lại.</span>
+          <button type="button" className="btn-secondary btn-sm" onClick={() => setPeerEpoch((n) => n + 1)}>
+            <RefreshCw size={13} /> Kết nối lại
+          </button>
+        </div>
       )}
     </div>
   );

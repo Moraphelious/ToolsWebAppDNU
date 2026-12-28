@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo, useCallback, useRef, lazy, Suspense } fro
 import {
   Search, Sun, Moon, Link2, ExternalLink, CheckCircle2, Radio, Home, Clock, Star,
   Menu, X, Upload, ClipboardPaste, ShieldCheck, ChevronRight, Command, CornerDownLeft, Loader2, Flame,
-  Smartphone, Download, Share
+  Smartphone, Download, Share, Music
 } from 'lucide-react';
 import { CATEGORIES, TOOLS } from './data/toolsData';
 import { DynamicIcon } from './components/DynamicIcon';
@@ -20,6 +20,7 @@ const PdfStudio = named(() => import('./components/tools/PdfStudio'), 'PdfStudio
 const ConverterStudio = named(() => import('./components/tools/ConverterStudio'), 'ConverterStudio');
 const ArchiveStudio = named(() => import('./components/tools/ConverterStudio'), 'ArchiveStudio');
 const FileDropStudio = named(() => import('./components/tools/FileDropStudio'), 'FileDropStudio');
+const SpeechToSongStudio = named(() => import('./components/tools/SpeechToSongStudio'), 'SpeechToSongStudio');
 const DevJellyStudio = named(() => import('./components/tools/DevJellyStudio'), 'DevJellyStudio');
 const DataJellyStudio = named(() => import('./components/tools/DataJellyStudio'), 'DataJellyStudio');
 const TextJellyStudio = named(() => import('./components/tools/TextDesignJellyStudio'), 'TextJellyStudio');
@@ -28,8 +29,8 @@ const ImageJellyStudio = named(() => import('./components/tools/ImageJellyStudio
 const UtilityJellyStudio = named(() => import('./components/tools/UtilityJellyStudio'), 'UtilityJellyStudio');
 
 /* Thứ tự nhóm trên sidebar (giống Jellykit) */
-const SIDEBAR_ORDER = ['files', 'shortlink', 'video', 'audio', 'images', 'pdf', 'data', 'developer', 'text', 'design', 'utilities', 'converter'];
-const QUICK_ACTIONS = ['filedrop-share', 'filedrop-torrent', 'video-editor', 'vmix-live-studio', 'image-compressor', 'pdf-merge', 'shortlink-creator', 'password-generator'];
+const SIDEBAR_ORDER = ['speechsong', 'files', 'shortlink', 'video', 'audio', 'images', 'pdf', 'data', 'developer', 'text', 'design', 'utilities', 'converter'];
+const QUICK_ACTIONS = ['speech-to-song', 'filedrop-share', 'filedrop-torrent', 'video-editor', 'vmix-live-studio', 'image-compressor', 'pdf-merge', 'shortlink-creator'];
 
 const readLS = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
 const catMeta = (id) => CATEGORIES.find((c) => c.id === id) || CATEGORIES[0];
@@ -358,6 +359,7 @@ export default function App() {
       case 'converter': return <ConverterStudio {...p} />;
       case 'archive': return <ArchiveStudio {...p} />;
       case 'filedrop': return <FileDropStudio {...p} />;
+      case 'speechsong': return <SpeechToSongStudio {...p} initialFile={initialFile} />;
       case 'dev': return <DevJellyStudio {...p} />;
       case 'data': return <DataJellyStudio {...p} initialFile={initialFile} />;
       case 'text': return <TextJellyStudio {...p} initialFile={initialFile} />;
@@ -440,6 +442,7 @@ export default function App() {
                 <Smartphone size={15} /><span>Cài App</span>
               </button>
             )}
+            <button type="button" id="btn-open-speechsong-quick" className="btn-secondary btn-sm" onClick={() => openTool(toolById('speech-to-song'))}><Music size={15} style={{ color: '#f37423' }} /><span>Giọng → Nhạc</span></button>
             <button type="button" id="btn-open-vmix-quick" className="btn-secondary btn-sm" onClick={() => openTool(toolById('vmix-live-studio'))}><Radio size={15} style={{ color: '#ef4444' }} /><span>vMix 26</span></button>
             <button type="button" id="btn-open-shortlink-quick" className="btn-secondary btn-sm" onClick={() => openTool(toolById('shortlink-creator'))}><Link2 size={15} /><span>Shortlink</span></button>
             <button type="button" id="btn-theme-toggle" className="btn-icon-subtle" title="Sáng / Tối" onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}>{theme === 'light' ? <Moon size={18} /> : <Sun size={18} />}</button>
@@ -460,7 +463,7 @@ export default function App() {
               <section className="jk-hero">
                 <div className="jk-hero-copy">
                   <h1>Mọi công cụ bạn cần, chạy ngay trên trình duyệt.</h1>
-                  <p>Video, vMix, audio, PDF, ảnh, dữ liệu, developer, văn bản, thiết kế, FileDrop P2P và shortlink — không tải lên máy chủ, không đăng ký.</p>
+                  <p>Biến giọng nói thành bài hát, Video, vMix, audio, PDF, ảnh, dữ liệu, developer, văn bản, thiết kế, FileDrop P2P và shortlink — không tải lên máy chủ, không đăng ký.</p>
                   <div className="jk-hero-stats">
                     <span><b>{TOOLS.length}</b> công cụ</span><span><b>{SIDEBAR_ORDER.length}</b> danh mục</span><span><b>0</b> byte gửi lên server</span>
                   </div>
@@ -541,28 +544,33 @@ export default function App() {
             );
           })()}
 
-          {view === 'tool' && activeTool && (
-            <section className="jk-tool">
-              <div className="jk-tool-head">
-                <div className="jk-crumbs">
-                  <button type="button" onClick={() => navigate('')}>Trang chủ</button><ChevronRight size={13} />
-                  <button type="button" onClick={() => navigate(`cat/${activeTool.category}`)}>{catMeta(activeTool.category).name}</button><ChevronRight size={13} />
-                  <span>{activeTool.name}</span>
+          {view === 'tool' && activeTool && (() => {
+            const siblings = TOOLS.filter((t) => t.category === activeTool.category);
+            return (
+              <section className="jk-tool">
+                <div className="jk-tool-head">
+                  <div className="jk-crumbs">
+                    <button type="button" onClick={() => navigate('')}>Trang chủ</button><ChevronRight size={13} />
+                    <button type="button" onClick={() => navigate(`cat/${activeTool.category}`)}>{catMeta(activeTool.category).name}</button><ChevronRight size={13} />
+                    <span>{activeTool.name}</span>
+                  </div>
+                  <div className="jk-tool-title">
+                    <span className="jk-card-icon" style={{ background: catMeta(activeTool.category).bgLight, color: catMeta(activeTool.category).color }}><DynamicIcon name={activeTool.icon} size={22} /></span>
+                    <div><h1>{activeTool.name}</h1><p>{activeTool.desc}</p></div>
+                    <button type="button" className={`jk-star big ${favorites.includes(activeTool.id) ? 'on' : ''}`} onClick={() => toggleFav(activeTool.id)} title="Yêu thích"><Star size={18} fill={favorites.includes(activeTool.id) ? 'currentColor' : 'none'} /></button>
+                  </div>
+                  {siblings.length > 1 && (
+                    <div className="jk-sibling-row">
+                      {siblings.map((t) => (
+                        <button key={t.id} type="button" className={`jk-chip ${t.id === activeTool.id ? 'active' : ''}`} onClick={() => openTool(t)}>{t.name}</button>
+                      ))}
+                    </div>
+                  )}
                 </div>
-                <div className="jk-tool-title">
-                  <span className="jk-card-icon" style={{ background: catMeta(activeTool.category).bgLight, color: catMeta(activeTool.category).color }}><DynamicIcon name={activeTool.icon} size={22} /></span>
-                  <div><h1>{activeTool.name}</h1><p>{activeTool.desc}</p></div>
-                  <button type="button" className={`jk-star big ${favorites.includes(activeTool.id) ? 'on' : ''}`} onClick={() => toggleFav(activeTool.id)} title="Yêu thích"><Star size={18} fill={favorites.includes(activeTool.id) ? 'currentColor' : 'none'} /></button>
-                </div>
-                <div className="jk-sibling-row">
-                  {TOOLS.filter((t) => t.category === activeTool.category).map((t) => (
-                    <button key={t.id} type="button" className={`jk-chip ${t.id === activeTool.id ? 'active' : ''}`} onClick={() => openTool(t)}>{t.name}</button>
-                  ))}
-                </div>
-              </div>
-              <Suspense fallback={fallback}>{renderEngine(activeTool)}</Suspense>
-            </section>
-          )}
+                <Suspense fallback={fallback}>{renderEngine(activeTool)}</Suspense>
+              </section>
+            );
+          })()}
         </main>
 
         <footer className="jk-footer">

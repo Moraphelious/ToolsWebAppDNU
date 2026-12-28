@@ -5,7 +5,16 @@ export const CATEGORIES = [
     nameEn: 'All Tools',
     color: 'var(--cat-all)',
     bgLight: 'var(--cat-all-bg)',
-    description: '55+ công cụ trực tuyến xử lý trực tiếp trên trình duyệt'
+    description: '65+ công cụ trực tuyến xử lý trực tiếp trên trình duyệt'
+  },
+  {
+    id: 'speechsong',
+    name: 'Giọng Nói → Bài Hát',
+    nameEn: 'Speech to Song',
+    color: 'hsl(18, 90%, 48%)',
+    bgLight: 'hsla(18, 90%, 50%, 0.13)',
+    badge: 'SONGIFY',
+    description: 'Nhập hoặc thu âm một đoạn giọng nói bất kỳ, tự động biến giọng nói đó thành bài hát có lời khớp giai điệu & nhạc nền đa phong cách'
   },
   {
     id: 'shortlink',
@@ -108,6 +117,20 @@ export const CATEGORIES = [
 ];
 
 export const TOOLS = [
+  // ================= STANDALONE SPEECH TO SONG STUDIO =================
+  {
+    id: 'speech-to-song',
+    name: 'Biến Giọng Nói Thành Bài Hát',
+    nameEn: 'Speech to Song',
+    category: 'speechsong',
+    engine: 'speechsong',
+    mode: 'songify',
+    icon: 'Music',
+    featured: true,
+    badge: 'SONGIFY',
+    desc: 'Thu âm trực tiếp hoặc tải file giọng nói bất kỳ để biến giọng nói đó thành bài hát có lời: tự tách âm tiết giữ rõ lời, bắt nốt Auto-Tune theo giai điệu & hòa âm 6 dòng nhạc (V-Pop, Ballad, Lo-Fi, EDM, Trap, Acoustic).'
+  },
+
   // ================= SHORTLINK & QR TOOLS (NEW FEATURE) =================
   {
     id: 'shortlink-creator',
