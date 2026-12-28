@@ -3271,6 +3271,48 @@
   border: 1px solid var(--border-strong);
 }
 
+.fd-via-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.fd-via-pill.p2p {
+  background: rgba(16, 185, 129, 0.14);
+  color: #059669;
+  border: 1px solid rgba(16, 185, 129, 0.28);
+}
+
+.fd-via-pill.relay {
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+  border: 1px solid rgba(245, 158, 11, 0.3);
+}
+
+.fd-upgrade-btn {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-elevated, #ffffff);
+  color: var(--text-primary);
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.fd-upgrade-btn:hover {
+  background: var(--surface-hover, rgba(15, 23, 42, 0.06));
+  border-color: var(--accent, #2563eb);
+}
+
 @media (max-width: 760px) {
   .fd-turn-fields {
     grid-template-columns: 1fr;
