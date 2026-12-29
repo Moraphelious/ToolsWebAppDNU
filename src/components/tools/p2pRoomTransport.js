@@ -474,3 +474,205 @@ export class MqttWssBus {
     }
   }
 }
+
+/* ---------------- Multi-Socket Dual-Broker Parallel Data Relay Pool ----------------
+ * Opens 6 parallel MQTT-WSS pipes across HiveMQ + EMQX on demand so E2E Relay transfers
+ * saturate multi-broker bandwidth instead of stalling on a single public WebSocket.
+ */
+const POOL_SLOTS = [
+  'wss://broker.hivemq.com:8884/mqtt',
+  'wss://broker.emqx.io:8084/mqtt',
+  'wss://broker.hivemq.com:8884/mqtt',
+  'wss://broker.emqx.io:8084/mqtt',
+  'wss://broker.hivemq.com:8884/mqtt',
+  'wss://broker.emqx.io:8084/mqtt'
+];
+
+export class RelayDataPool {
+  constructor({ code, onBinaryPacket }) {
+    this.code = String(code || '').toUpperCase();
+    this.onBinaryPacket = onBinaryPacket;
+    this.closed = false;
+    this.started = false;
+    this.lanes = POOL_SLOTS.map((url, idx) => ({
+      idx,
+      url,
+      ws: null,
+      connected: false,
+      rxBuf: new Uint8Array(0),
+      pktId: 1,
+      pingTimer: null
+    }));
+  }
+
+  ensureStarted() {
+    if (this.closed || this.started) return;
+    this.started = true;
+    for (const lane of this.lanes) {
+      this._connectLane(lane);
+    }
+  }
+
+  _connectLane(lane) {
+    if (this.closed) return;
+    let ws;
+    try {
+      ws = new WebSocket(lane.url, 'mqtt');
+      ws.binaryType = 'arraybuffer';
+    } catch {
+      return;
+    }
+    lane.ws = ws;
+    lane.rxBuf = new Uint8Array(0);
+    lane.connected = false;
+
+    ws.onopen = () => {
+      if (this.closed || lane.ws !== ws) return;
+      try {
+        ws.send(buildMqttConnect(`dnup_${this.code}_${lane.idx}_${Math.random().toString(36).slice(2, 6)}`, null));
+      } catch { /* noop */ }
+    };
+
+    ws.onmessage = (ev) => {
+      if (this.closed || lane.ws !== ws) return;
+      const chunk = ev.data instanceof ArrayBuffer ? new Uint8Array(ev.data) : new Uint8Array(0);
+      if (chunk.length === 0) return;
+
+      if (lane.rxBuf.length === 0) {
+        lane.rxBuf = chunk;
+      } else {
+        const merged = new Uint8Array(lane.rxBuf.length + chunk.length);
+        merged.set(lane.rxBuf, 0);
+        merged.set(chunk, lane.rxBuf.length);
+        lane.rxBuf = merged;
+      }
+
+      while (lane.rxBuf.length >= 2) {
+        const hdr = lane.rxBuf[0];
+        let mult = 1;
+        let remLen = 0;
+        let pos = 1;
+        let needMore = false;
+        while (true) {
+          if (pos >= lane.rxBuf.length) { needMore = true; break; }
+          const byte = lane.rxBuf[pos++];
+          remLen += (byte & 0x7f) * mult;
+          if ((byte & 0x80) === 0) break;
+          mult *= 128;
+          if (mult > 128 * 128 * 128) break;
+        }
+        if (needMore || lane.rxBuf.length < pos + remLen) break;
+
+        const body = lane.rxBuf.subarray(pos, pos + remLen);
+        lane.rxBuf = lane.rxBuf.subarray(pos + remLen);
+
+        const pktType = hdr >> 4;
+        if (pktType === 2 && body.length >= 2 && body[1] === 0) {
+          lane.connected = true;
+          try {
+            ws.send(buildMqttSubscribe(lane.pktId++, `dnu/fd/v2/bin/${this.code}/${lane.idx}`));
+          } catch { /* noop */ }
+          clearInterval(lane.pingTimer);
+          lane.pingTimer = setInterval(() => {
+            if (ws.readyState === WebSocket.OPEN) {
+              try { ws.send(new Uint8Array([0xc0, 0x00])); } catch { /* noop */ }
+            }
+          }, 15000);
+        } else if (pktType === 3 && body.length >= 2) {
+          const qos = (hdr >> 1) & 0x03;
+          const tLen = (body[0] << 8) | body[1];
+          let off = 2 + tLen;
+          if (qos > 0) off += 2;
+          if (off <= body.length) {
+            const payloadCopy = new Uint8Array(body.subarray(off));
+            this.onBinaryPacket?.(payloadCopy);
+          }
+        }
+      }
+    };
+
+    const onDrop = () => {
+      clearInterval(lane.pingTimer);
+      if (lane.ws !== ws) return;
+      lane.connected = false;
+      if (!this.closed) {
+        setTimeout(() => !this.closed && this._connectLane(lane), 1800);
+      }
+    };
+    ws.onerror = onDrop;
+    ws.onclose = onDrop;
+  }
+
+  getReadyCount() {
+    let n = 0;
+    for (const l of this.lanes) {
+      if (l.connected && l.ws?.readyState === WebSocket.OPEN) n++;
+    }
+    return n;
+  }
+
+  async waitUntilReady(minLanes = 2, timeoutMs = 1500) {
+    this.ensureStarted();
+    const deadline = performance.now() + timeoutMs;
+    while (!this.closed && this.getReadyCount() < minLanes && performance.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    return this.getReadyCount();
+  }
+
+  publishFrame(targetCode, seqHint, binU8, fallbackPublishFn) {
+    const cleanTarget = String(targetCode || '').toUpperCase();
+    const ready = this.lanes.filter((l) => l.connected && l.ws?.readyState === WebSocket.OPEN);
+    if (ready.length === 0) {
+      return fallbackPublishFn ? fallbackPublishFn(binU8) : false;
+    }
+
+    // Pick lowest-buffered ready lane rotated by seqHint
+    let chosen = ready[seqHint % ready.length];
+    if ((chosen.ws?.bufferedAmount || 0) > 384 * 1024) {
+      let best = chosen;
+      for (let k = 0; k < ready.length; k++) {
+        const cand = ready[(seqHint + k) % ready.length];
+        if ((cand.ws?.bufferedAmount || 0) < (best.ws?.bufferedAmount || 0)) {
+          best = cand;
+        }
+      }
+      chosen = best;
+    }
+
+    try {
+      chosen.ws.send(buildMqttPublish(`dnu/fd/v2/bin/${cleanTarget}/${chosen.idx}`, binU8));
+      return true;
+    } catch {
+      return fallbackPublishFn ? fallbackPublishFn(binU8) : false;
+    }
+  }
+
+  async waitForPoolDrain(highWaterPerLane = 512 * 1024) {
+    const deadline = performance.now() + 250;
+    while (!this.closed && performance.now() < deadline) {
+      const hasRoom = this.lanes.some(
+        (l) => l.connected && l.ws?.readyState === WebSocket.OPEN && (l.ws.bufferedAmount || 0) < highWaterPerLane
+      );
+      if (hasRoom || this.getReadyCount() === 0) return;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  }
+
+  close() {
+    this.closed = true;
+    for (const lane of this.lanes) {
+      lane.connected = false;
+      clearInterval(lane.pingTimer);
+      if (lane.ws) {
+        try {
+          if (lane.ws.readyState === WebSocket.OPEN) {
+            lane.ws.send(new Uint8Array([0xe0, 0x00]));
+          }
+          lane.ws.close(1000);
+        } catch { /* noop */ }
+        lane.ws = null;
+      }
+    }
+  }
+}

@@ -17,6 +17,7 @@ import {
   decodeBinaryFrame,
   encodeBlockFrame,
   encodeDirectChunkFrame,
+  encodeDirectOffsetFrame,
   fmtBytes,
   fmtEta,
   getSafeBlockSize,
@@ -31,6 +32,7 @@ import {
 } from './torrentSwarmEngine';
 import {
   MqttWssBus,
+  RelayDataPool,
   createSessionEcdh,
   decodeBinaryRelayFrame,
   derivePairAesKey,
@@ -41,10 +43,10 @@ import {
 /* ==========================================================================
    FileDrop Studio — High-Speed P2P Direct Drop, Swarm & E2E Encrypted Relay
    - OPFS Dedicated Worker (SyncAccessHandle O(1) I/O + off-thread SHA-256).
-   - Raw DataChannel wire protocol + 36B binary frame codec (zero BinaryPack).
-   - Event-driven bufferedamountlow flow control + Multi-Lane parallel pipes.
+   - Raw DataChannel wire protocol + offset-indexed Multi-Lane P2P (240 KB SCTP).
+   - Event-driven bufferedamountlow flow control + 6-Lane parallel pipes.
    - Multi-Transport Discovery (MQTT-WSS w/ LWT + PeerJS Hub + BroadcastChannel).
-   - Compact Binary DE1 E2E AES-256-GCM WSS Relay fallback (zero Base64 bloat).
+   - 6-Pipe Dual-Broker (HiveMQ + EMQX) Binary DE1 E2E AES-256-GCM Relay Pool.
    ========================================================================== */
 
 const PREFIX = 'dnu-filedrop-v1-';
@@ -52,7 +54,7 @@ const HUB_PREFIX = 'dnu-fd-hub-';
 const TURN_STORAGE_KEY = 'dnu-fd-turn-v1';
 const DIRECT_OPFS_THRESHOLD = 32 * 1024 * 1024;
 const DIRECT_BLOCK_FALLBACK = 64 * 1024;
-const RELAY_BLOCK_SIZE = 96 * 1024;
+const RELAY_BLOCK_SIZE = 160 * 1024;
 const BASE_STUN_SERVERS = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun.cloudflare.com:3478' }
@@ -340,7 +342,7 @@ export function FileDropStudio({ tool, onNotify }) {
   const initialSwarm = getFileDropSwarmParam();
   const initialRoomParam = getFileDropRoomParam();
   const [tab, setTab] = useState(() => (tool?.mode === 'torrent' || initialSwarm.code ? 'torrent' : 'direct'));
-  const [speedProfile, setSpeedProfile] = useState('turbo');
+  const [speedProfile, setSpeedProfile] = useState('max');
 
   const [myCode, setMyCode] = useState(() => {
     try { sessionStorage.removeItem('fd-code'); } catch { /* noop */ }
@@ -407,7 +409,13 @@ export function FileDropStudio({ tool, onNotify }) {
   const dialingMapRef = useRef(new Map()); // peerId -> timestamp ms
   const autoTimersRef = useRef(new Map()); // code -> timeoutId
   const relayTimersRef = useRef(new Map()); // code -> timeoutId
+  const connectTimersRef = useRef(new Map()); // code -> 10s fallback timeoutId
+  const droppedAtRef = useRef(new Map()); // code -> ms timestamp when explicitly dropped
+  const peerEpochRef = useRef(0);
+  const announceRoomFnRef = useRef(null);
+  const bcAnnounceFnRef = useRef(null);
   const mqttBusRef = useRef(null);
+  const relayPoolRef = useRef(null);
   const [mqttOnline, setMqttOnline] = useState(false);
   const ecdhRef = useRef(null); // { privateKey, pubB64 }
   const peerPubKeysRef = useRef(new Map()); // code -> pubB64
@@ -415,6 +423,9 @@ export function FileDropStudio({ tool, onNotify }) {
   const relayQueuesRef = useRef(new Map()); // code -> Promise (outbound TX)
   const relayRxQueuesRef = useRef(new Map()); // code -> Promise (inbound RX)
   const relayPktCounterRef = useRef(new Map()); // code -> number
+  const earlyChunksRef = useRef(new Map()); // transferId -> array of early offset frames
+  const directAckHandlersRef = useRef(new Map()); // transferId -> fn(ackMsg)
+  const handleIncomingRelayBinRef = useRef(null);
   const directProgressTsRef = useRef(new Map()); // transferId -> timestamp
   const peerLastSeenRef = useRef(new Map()); // code -> timestamp
   const subscribedWillsRef = useRef(new Set()); // peer codes with active LWT subscription
@@ -439,6 +450,7 @@ export function FileDropStudio({ tool, onNotify }) {
     if (!code || code === myCodeRef.current) return;
     const peerId = PREFIX + code;
 
+    droppedAtRef.current.set(code, Date.now());
     const aTid = autoTimersRef.current.get(code);
     if (aTid) {
       clearTimeout(aTid);
@@ -448,6 +460,11 @@ export function FileDropStudio({ tool, onNotify }) {
     if (rTid) {
       clearTimeout(rTid);
       relayTimersRef.current.delete(code);
+    }
+    const cTid = connectTimersRef.current.get(code);
+    if (cTid) {
+      clearTimeout(cTid);
+      connectTimersRef.current.delete(code);
     }
     dialingMapRef.current.delete(peerId);
     peerLastSeenRef.current.delete(code);
@@ -461,14 +478,29 @@ export function FileDropStudio({ tool, onNotify }) {
       mqttBusRef.current?.unsubscribe(`dnu/fd/v2/will/${code}`);
     }
 
+    const pConns = peerRef.current?.connections?.[peerId];
+    if (Array.isArray(pConns)) {
+      for (const c of [...pConns]) {
+        try {
+          if (c?.peerConnection) c.peerConnection.ondatachannel = null;
+          c?.close?.();
+        } catch { /* noop */ }
+      }
+    }
     const lanes = peerLanesRef.current.get(peerId) || [];
-    for (const c of lanes) {
-      try { c?.close?.(); } catch { /* noop */ }
+    for (const c of [...lanes]) {
+      try {
+        if (c?.peerConnection) c.peerConnection.ondatachannel = null;
+        c?.close?.();
+      } catch { /* noop */ }
     }
     peerLanesRef.current.delete(peerId);
     const primary = connsRef.current[peerId];
     if (primary) {
-      try { primary.close?.(); } catch { /* noop */ }
+      try {
+        if (primary?.peerConnection) primary.peerConnection.ondatachannel = null;
+        primary.close?.();
+      } catch { /* noop */ }
       delete connsRef.current[peerId];
     }
     delete peerMetaRef.current[peerId];
@@ -529,12 +561,18 @@ export function FileDropStudio({ tool, onNotify }) {
     }
 
     for (const c of Object.values(connsRef.current)) {
-      try { c?.close?.(); } catch { /* noop */ }
+      try {
+        if (c?.peerConnection) c.peerConnection.ondatachannel = null;
+        c?.close?.();
+      } catch { /* noop */ }
     }
     connsRef.current = {};
     for (const lanes of peerLanesRef.current.values()) {
-      for (const c of lanes) {
-        try { c?.close?.(); } catch { /* noop */ }
+      for (const c of [...lanes]) {
+        try {
+          if (c?.peerConnection) c.peerConnection.ondatachannel = null;
+          c?.close?.();
+        } catch { /* noop */ }
       }
     }
     peerLanesRef.current.clear();
@@ -548,15 +586,33 @@ export function FileDropStudio({ tool, onNotify }) {
       hubPeerRef.current = null;
     }
     if (peerRef.current) {
-      try { peerRef.current.destroy(); } catch { /* noop */ }
+      try {
+        const allMap = peerRef.current.connections || {};
+        for (const list of Object.values(allMap)) {
+          if (Array.isArray(list)) {
+            for (const c of [...list]) {
+              if (c?.peerConnection) c.peerConnection.ondatachannel = null;
+            }
+          }
+        }
+        peerRef.current.destroy();
+      } catch { /* noop */ }
       peerRef.current = null;
+    }
+    if (relayPoolRef.current) {
+      try { relayPoolRef.current.close(); } catch { /* noop */ }
+      relayPoolRef.current = null;
     }
 
     if (regenerate) {
+      peerEpochRef.current += 1;
       for (const tid of autoTimersRef.current.values()) clearTimeout(tid);
       autoTimersRef.current.clear();
       for (const tid of relayTimersRef.current.values()) clearTimeout(tid);
       relayTimersRef.current.clear();
+      for (const tid of connectTimersRef.current.values()) clearTimeout(tid);
+      connectTimersRef.current.clear();
+      droppedAtRef.current.clear();
       dialingMapRef.current.clear();
       peerMetaRef.current = {};
       uploadQueuesRef.current.clear();
@@ -565,6 +621,8 @@ export function FileDropStudio({ tool, onNotify }) {
       relayQueuesRef.current.clear();
       relayRxQueuesRef.current.clear();
       relayPktCounterRef.current.clear();
+      earlyChunksRef.current.clear();
+      directAckHandlersRef.current.clear();
       peerLastSeenRef.current.clear();
       subscribedWillsRef.current.clear();
       setMqttOnline(false);
@@ -666,8 +724,8 @@ export function FileDropStudio({ tool, onNotify }) {
       return await conn.sendQueued(u8);
     }
     const dc = conn.dataChannel;
-    if (dc && dc.bufferedAmount >= 4 * 1024 * 1024) {
-      await waitForChannelDrain(dc, 4 * 1024 * 1024, 1024 * 1024);
+    if (dc && dc.bufferedAmount >= 8 * 1024 * 1024) {
+      await waitForChannelDrain(dc, 8 * 1024 * 1024, 2 * 1024 * 1024);
     }
     if (!conn.open) return false;
     try {
@@ -746,7 +804,7 @@ export function FileDropStudio({ tool, onNotify }) {
     const haveCount = countPieces(s.have, s.meta.pieceCount);
     if (haveCount >= s.meta.pieceCount) return;
 
-    const prof = SPEED_PROFILES[speedProfileRef.current] || SPEED_PROFILES.turbo;
+    const prof = SPEED_PROFILES[speedProfileRef.current] || SPEED_PROFILES.max;
     const inFlightSet = new Set(s.inFlight.keys());
     const remainingCount = s.meta.pieceCount - haveCount - s.verifying.size;
 
@@ -835,6 +893,31 @@ export function FileDropStudio({ tool, onNotify }) {
     dirtyRef.current = true;
   }, [sendControl]);
 
+  const getOrDeriveAesKey = useCallback(async (peerCode) => {
+    const existing = peerAesKeysRef.current.get(peerCode);
+    if (existing) return existing;
+    const pub = peerPubKeysRef.current.get(peerCode);
+    if (!pub || !ecdhRef.current?.privateKey) return null;
+    const key = await derivePairAesKey(ecdhRef.current.privateKey, pub);
+    if (key) peerAesKeysRef.current.set(peerCode, key);
+    return key;
+  }, []);
+
+  const ensureRelayPool = useCallback(() => {
+    const codeNow = myCodeRef.current;
+    if (!relayPoolRef.current || relayPoolRef.current.closed || relayPoolRef.current.code !== codeNow) {
+      if (relayPoolRef.current) {
+        try { relayPoolRef.current.close(); } catch { /* noop */ }
+      }
+      relayPoolRef.current = new RelayDataPool({
+        code: codeNow,
+        onBinaryPacket: (pktCopy) => handleIncomingRelayBinRef.current?.(pktCopy)
+      });
+    }
+    relayPoolRef.current.ensureStarted();
+    return relayPoolRef.current;
+  }, []);
+
   /* ---------------- Multi-Lane Upload Striping + Prefetch ---------------- */
   const drainLaneQueue = useCallback(async (conn) => {
     const peerId = conn.peer;
@@ -887,25 +970,52 @@ export function FileDropStudio({ tool, onNotify }) {
         const total = fullBuf.byteLength;
         const blockSize = conn.isRelay ? RELAY_BLOCK_SIZE : getSafeBlockSize(conn);
         const fullView = new Uint8Array(fullBuf);
+        const peerCode = peerId.replace(PREFIX, '');
         let offset = 0;
+        let blkSeq = 0;
 
-        while (offset < total && conn.open && !s.paused && !cancelKeysRef.current.has(key)) {
-          const end = Math.min(total, offset + blockSize);
-          const frame = encodeBlockFrame(job.infoHash, job.index, offset, total, fullView.subarray(offset, end));
-          const ok = await sendRawBinary(conn, frame);
-          if (!ok) break;
+        if (conn.isRelay && typeof conn.sendPoolFrame === 'function') {
+          const aes = await getOrDeriveAesKey(peerCode);
+          const inflightEnc = [];
+          while (offset < total && conn.open && !s.paused && !cancelKeysRef.current.has(key)) {
+            const end = Math.min(total, offset + blockSize);
+            const slice = fullView.subarray(offset, end);
+            const frame = encodeBlockFrame(job.infoHash, job.index, offset, total, slice);
+            const seqNow = blkSeq++;
+            const len = end - offset;
+            offset = end;
 
-          const len = end - offset;
-          offset = end;
-          s.ulWindow += len;
-          s.uploadedTotal += len;
-          dirtyRef.current = true;
+            const p = encodeBinaryRelayFrame(myCodeRef.current, aes, frame).then(async (bin) => {
+              await conn.sendPoolFrame(seqNow, bin);
+              s.ulWindow += len;
+              s.uploadedTotal += len;
+              dirtyRef.current = true;
+            });
+            inflightEnc.push(p);
+            if (inflightEnc.length >= 6) {
+              await Promise.all(inflightEnc.splice(0, inflightEnc.length));
+            }
+          }
+          if (inflightEnc.length > 0) await Promise.all(inflightEnc);
+        } else {
+          while (offset < total && conn.open && !s.paused && !cancelKeysRef.current.has(key)) {
+            const end = Math.min(total, offset + blockSize);
+            const frame = encodeBlockFrame(job.infoHash, job.index, offset, total, fullView.subarray(offset, end));
+            const ok = await sendRawBinary(conn, frame);
+            if (!ok) break;
+
+            const len = end - offset;
+            offset = end;
+            s.ulWindow += len;
+            s.uploadedTotal += len;
+            dirtyRef.current = true;
+          }
         }
       }
     } finally {
       drainingLanesRef.current.delete(laneKey);
     }
-  }, [sendRawBinary]);
+  }, [getOrDeriveAesKey, sendRawBinary]);
 
   const drainAllPeerLanes = useCallback((peerId) => {
     const lanes = peerLanesRef.current.get(peerId) || [];
@@ -925,27 +1035,34 @@ export function FileDropStudio({ tool, onNotify }) {
   const wireConnRef = useRef(null);
 
   const ensurePeerLanes = useCallback((peerId, desiredLanes) => {
-    if (!peerRef.current) return;
+    const p = peerRef.current;
+    if (!p || p.destroyed || !p.open) return;
     const remoteCode = peerId.replace(PREFIX, '');
-    if (myCode >= remoteCode) return; // Deterministic initiator avoids duplicate crossed lanes
+    if (myCodeRef.current >= remoteCode) return; // Deterministic initiator avoids duplicate crossed lanes
 
-    const existing = peerLanesRef.current.get(peerId) || [];
-    const haveLabels = new Set(existing.map((c) => c.label));
+    const openList = peerLanesRef.current.get(peerId) || [];
+    const peerList = Array.isArray(p.connections?.[peerId]) ? p.connections[peerId] : [];
+    const haveLabels = new Set([
+      ...openList.map((c) => c?.label),
+      ...peerList.map((c) => c?.label)
+    ]);
     for (let k = 1; k < desiredLanes; k++) {
       const label = `dt-lane-${k}`;
       if (!haveLabels.has(label)) {
-        const laneConn = peerRef.current.connect(peerId, {
-          label,
-          serialization: 'raw',
-          reliable: true
-        });
-        wireConnRef.current?.(laneConn);
+        try {
+          const laneConn = p.connect(peerId, {
+            label,
+            serialization: 'raw',
+            reliable: true
+          });
+          if (laneConn) wireConnRef.current?.(laneConn);
+        } catch { /* noop */ }
       }
     }
-  }, [myCode]);
+  }, []);
 
   const changeSpeedProfile = useCallback((profileId) => {
-    const prof = SPEED_PROFILES[profileId] || SPEED_PROFILES.turbo;
+    const prof = SPEED_PROFILES[profileId] || SPEED_PROFILES.max;
     setSpeedProfile(profileId);
     speedProfileRef.current = profileId;
     for (const [peerId, conn] of Object.entries(connsRef.current)) {
@@ -964,16 +1081,6 @@ export function FileDropStudio({ tool, onNotify }) {
     onNotify?.(`Đã chuyển chế độ ${prof.label}`);
   }, [ensurePeerLanes, myCode, onNotify, scheduleSwarm, sendControl, syncSwarmsUI]);
 
-  const getOrDeriveAesKey = useCallback(async (peerCode) => {
-    const existing = peerAesKeysRef.current.get(peerCode);
-    if (existing) return existing;
-    const pub = peerPubKeysRef.current.get(peerCode);
-    if (!pub || !ecdhRef.current?.privateKey) return null;
-    const key = await derivePairAesKey(ecdhRef.current.privateKey, pub);
-    if (key) peerAesKeysRef.current.set(peerCode, key);
-    return key;
-  }, []);
-
   const activateRelayConn = useCallback((peerCode, metaHint = null) => {
     if (!peerCode || peerCode === myCodeRef.current) return null;
     if (!mqttBusRef.current?.connected) return null;
@@ -983,12 +1090,23 @@ export function FileDropStudio({ tool, onNotify }) {
 
     subscribePeerWill(peerCode);
     peerLastSeenRef.current.set(peerCode, Date.now());
+    const pool = ensureRelayPool();
 
     const relayConn = {
       peer: peerId,
       label: 'dt-relay',
       isRelay: true,
       open: true,
+      sendPoolFrame: async (seqHint, binFrame) => {
+        if (!relayConn.open) return false;
+        const p = ensureRelayPool();
+        await p.waitForPoolDrain(512 * 1024);
+        if (!relayConn.open) return false;
+        return p.publishFrame(peerCode, seqHint, binFrame, (fallbackBin) => {
+          const bus = mqttBusRef.current;
+          return bus?.connected ? bus.publish(`dnu/fd/v2/inbox/direct/${peerCode}`, fallbackBin) : false;
+        });
+      },
       sendQueued: (payloadOrU8) => {
         const isBin = payloadOrU8 instanceof Uint8Array;
         const rawBytes = isBin ? payloadOrU8 : new TextEncoder().encode(String(payloadOrU8));
@@ -1006,7 +1124,7 @@ export function FileDropStudio({ tool, onNotify }) {
           if (isBin) {
             const cnt = (relayPktCounterRef.current.get(peerCode) || 0) + 1;
             relayPktCounterRef.current.set(peerCode, cnt);
-            if (cnt % 6 === 0) {
+            if (cnt % 8 === 0) {
               await new Promise((r) => setTimeout(r, 0));
             }
           }
@@ -1020,6 +1138,7 @@ export function FileDropStudio({ tool, onNotify }) {
       }
     };
 
+    void pool;
     connsRef.current[peerId] = relayConn;
     const existingMeta = peerMetaRef.current[peerId];
     const resolvedName = metaHint?.name || existingMeta?.name || 'Thiết bị';
@@ -1058,7 +1177,7 @@ export function FileDropStudio({ tool, onNotify }) {
       }
     }
     return relayConn;
-  }, [getOrDeriveAesKey, sendControl, subscribePeerWill]);
+  }, [ensureRelayPool, getOrDeriveAesKey, sendControl, subscribePeerWill]);
 
   const activateRelayConnRef = useRef(activateRelayConn);
   activateRelayConnRef.current = activateRelayConn;
@@ -1112,14 +1231,19 @@ export function FileDropStudio({ tool, onNotify }) {
     const lastDial = dialingMapRef.current.get(id) || 0;
     if (!force && now - lastDial < 2800) return;
     dialingMapRef.current.set(id, now);
+    if (!silent) droppedAtRef.current.delete(clean);
+    const dialEpoch = peerEpochRef.current;
+    const isStaleDial = () =>
+      peerEpochRef.current !== dialEpoch || (droppedAtRef.current.get(clean) || 0) >= now;
 
-    if (!curConn?.open) {
+    if (!curConn?.open && !isStaleDial()) {
       setDiscoveredPeers((prev) =>
         prev.map((d) => (d.code === clean ? { ...d, status: 'connecting' } : d))
       );
     }
 
     const dialPeerJs = (triesLeft = 10) => {
+      if (isStaleDial()) return;
       if (connsRef.current[id]?.open && !connsRef.current[id]?.isRelay) return;
       const p = peerRef.current;
       if (!p || p.destroyed) return;
@@ -1140,16 +1264,18 @@ export function FileDropStudio({ tool, onNotify }) {
         });
       } catch {
         dialingMapRef.current.delete(id);
-        if (mqttBusRef.current?.connected) activateRelayConnRef.current?.(clean);
+        if (!isStaleDial() && mqttBusRef.current?.connected) activateRelayConnRef.current?.(clean);
         return;
       }
 
       wireConnRef.current?.(conn);
 
       const checkPc = () => {
+        if (isStaleDial()) return;
         const pc = conn.peerConnection;
         if (!pc) return;
         pc.addEventListener('iceconnectionstatechange', () => {
+          if (isStaleDial()) return;
           if (pc.iceConnectionState === 'failed') {
             dialingMapRef.current.delete(id);
             const cNow = connsRef.current[id];
@@ -1168,19 +1294,24 @@ export function FileDropStudio({ tool, onNotify }) {
 
     dialPeerJs();
 
-    // Promote to E2E WSS Relay after 2.0s if WebRTC NAT/firewall blocks UDP (auto-upgrades to P2P if WebRTC opens later!)
+    // Allow 2.8s for direct P2P WebRTC ICE/DTLS before auto-promoting to 6-pipe Relay E2E (upgrades seamlessly if WebRTC opens later)
     const prevRt = relayTimersRef.current.get(clean);
     if (prevRt) clearTimeout(prevRt);
     const rt = setTimeout(() => {
       relayTimersRef.current.delete(clean);
+      if (isStaleDial()) return;
       const cNow = connsRef.current[id];
       if ((!cNow || !cNow.open) && mqttBusRef.current?.connected) {
         activateRelayConnRef.current?.(clean);
       }
-    }, 2000);
+    }, 2800);
     relayTimersRef.current.set(clean, rt);
 
-    setTimeout(() => {
+    const prevCt = connectTimersRef.current.get(clean);
+    if (prevCt) clearTimeout(prevCt);
+    const ct = setTimeout(() => {
+      connectTimersRef.current.delete(clean);
+      if (isStaleDial()) return;
       if (!connsRef.current[id]?.open) {
         dialingMapRef.current.delete(id);
         if (mqttBusRef.current?.connected) {
@@ -1195,6 +1326,7 @@ export function FileDropStudio({ tool, onNotify }) {
         }
       }
     }, 10000);
+    connectTimersRef.current.set(clean, ct);
   }, [availableTorrents, myName, onNotify, sendControl, subscribePeerWill]);
 
   /* ---------------- Start / Join Swarm Runtime ---------------- */
@@ -1232,7 +1364,7 @@ export function FileDropStudio({ tool, onNotify }) {
     saveSwarmProgress(meta, have, Array.from(runtime.knownSeeders));
     setSavedResumables(loadSavedSwarms());
 
-    const prof = SPEED_PROFILES[speedProfileRef.current] || SPEED_PROFILES.turbo;
+    const prof = SPEED_PROFILES[speedProfileRef.current] || SPEED_PROFILES.max;
     const bfB64 = bitfieldToBase64(have);
     const haveCount = countPieces(have, meta.pieceCount);
     for (const [pid, conn] of Object.entries(connsRef.current)) {
@@ -1269,10 +1401,111 @@ export function FileDropStudio({ tool, onNotify }) {
     return runtime;
   }, [ensurePeerLanes, myCode, myName, scheduleSwarm, sendControl, syncSwarmsUI]);
 
+  /* ---------------- Finalize & ACK Direct File Transfer ---------------- */
+  const flushEntryAck = useCallback((id) => {
+    const entry = incomingRef.current[id];
+    if (!entry) return;
+    if (entry.ackTimer) {
+      clearTimeout(entry.ackTimer);
+      entry.ackTimer = null;
+    }
+    if (entry.ackBatch && entry.ackBatch.length > 0) {
+      const seqs = entry.ackBatch.splice(0, entry.ackBatch.length);
+      sendControl(connsRef.current[entry.peerId] || entry.peerId, { type: 'file-ack', id, seqs });
+    }
+  }, [sendControl]);
+
+  const finalizeIncomingTransfer = useCallback(async (id) => {
+    const entry = incomingRef.current[id];
+    if (!entry || entry.finalized) return;
+    entry.finalized = true;
+    if (entry.ackTimer) {
+      clearTimeout(entry.ackTimer);
+      entry.ackTimer = null;
+    }
+    if (entry.isRelay) {
+      const seqs = entry.ackBatch ? entry.ackBatch.splice(0) : [];
+      sendControl(connsRef.current[entry.peerId] || entry.peerId, { type: 'file-ack', id, seqs, complete: true });
+    }
+    if (entry.writeChain) await entry.writeChain;
+    const mime = entry.meta.mime || 'application/octet-stream';
+    const fileOrBlob = entry.store
+      ? await entry.store.exportFile(entry.meta.name, mime)
+      : entry.ramBuf
+      ? new Blob([entry.ramBuf], { type: mime })
+      : new Blob(entry.chunks, { type: mime });
+    const totalSecs = Math.max(0.001, (performance.now() - entry.start) / 1000);
+    patchTransfer(id, {
+      done: entry.meta.size,
+      speed: entry.meta.size / totalSecs,
+      url: URL.createObjectURL(fileOrBlob)
+    });
+    directProgressTsRef.current.delete(id);
+    earlyChunksRef.current.delete(id);
+    delete incomingRef.current[id];
+    onNotify?.(`Đã nhận "${entry.meta.name}"`);
+  }, [onNotify, sendControl]);
+
   /* ---------------- Shared Binary Chunk Completion Handler ---------------- */
   const handleBinaryPayload = useCallback(async (conn, frame) => {
     const peerCode = conn?.peer ? conn.peer.replace(PREFIX, '') : '';
     if (peerCode) peerLastSeenRef.current.set(peerCode, Date.now());
+
+    if (frame.kind === 'file-offset') {
+      const entry = incomingRef.current[frame.id];
+      if (!entry) {
+        const queue = earlyChunksRef.current.get(frame.id) || [];
+        if (queue.length < 256) {
+          queue.push({ conn, frame: { ...frame, chunk: new Uint8Array(frame.chunk) } });
+          earlyChunksRef.current.set(frame.id, queue);
+        }
+        return;
+      }
+      if (entry.finalized) return;
+      if (entry.seenSeqs.has(frame.seq)) {
+        if (conn?.isRelay) {
+          sendControl(conn, { type: 'file-ack', id: frame.id, seqs: [frame.seq], complete: entry.received >= entry.meta.size && entry.pendingWrites === 0 });
+        }
+        return;
+      }
+      entry.seenSeqs.add(frame.seq);
+      const copy = new Uint8Array(frame.chunk);
+      if (entry.ramBuf && frame.offset + copy.byteLength <= entry.ramBuf.byteLength) {
+        entry.ramBuf.set(copy, frame.offset);
+      } else if (entry.store) {
+        entry.pendingWrites += 1;
+        entry.store
+          .writeAt(frame.offset, copy)
+          .catch(() => {})
+          .finally(() => {
+            entry.pendingWrites = Math.max(0, entry.pendingWrites - 1);
+            if (entry.received >= entry.meta.size && entry.pendingWrites === 0) {
+              finalizeIncomingTransfer(frame.id);
+            }
+          });
+      }
+      entry.received += copy.byteLength;
+      const nowMs = performance.now();
+      const lastTs = directProgressTsRef.current.get(frame.id) || 0;
+      if (nowMs - lastTs >= 85 || entry.received >= entry.meta.size) {
+        directProgressTsRef.current.set(frame.id, nowMs);
+        const secs = Math.max(0.001, (nowMs - entry.start) / 1000);
+        patchTransfer(frame.id, { done: Math.min(entry.meta.size, entry.received), speed: entry.received / secs });
+      }
+      if (conn?.isRelay) {
+        entry.ackBatch.push(frame.seq);
+        if (entry.received >= entry.meta.size && entry.pendingWrites === 0) {
+          await finalizeIncomingTransfer(frame.id);
+        } else if (entry.ackBatch.length >= 6) {
+          flushEntryAck(frame.id);
+        } else if (!entry.ackTimer) {
+          entry.ackTimer = setTimeout(() => flushEntryAck(frame.id), 100);
+        }
+      } else if (entry.received >= entry.meta.size && entry.pendingWrites === 0) {
+        await finalizeIncomingTransfer(frame.id);
+      }
+      return;
+    }
 
     if (frame.kind === 'file-chunk') {
       const entry = incomingRef.current[frame.id];
@@ -1368,7 +1601,7 @@ export function FileDropStudio({ tool, onNotify }) {
         }
       }
     }
-  }, [myCode, onNotify, scheduleSwarm, sendControl, syncSwarmsUI]);
+  }, [finalizeIncomingTransfer, flushEntryAck, myCode, onNotify, scheduleSwarm, sendControl, syncSwarmsUI]);
 
   /* ---------------- Control Message Handler ---------------- */
   const handleControl = useCallback(async (conn, data) => {
@@ -1383,6 +1616,13 @@ export function FileDropStudio({ tool, onNotify }) {
       if (conn.isRelay && existing?.open && !existing.isRelay) return;
       peerMetaRef.current[conn.peer] = { code, name: data.name, kind: data.kind, via };
       setPeers((list) => [...list.filter((p) => p.id !== conn.peer), { id: conn.peer, code, name: data.name, kind: data.kind, via }]);
+      if (!conn.isRelay) {
+        const prof = SPEED_PROFILES[speedProfileRef.current] || SPEED_PROFILES.max;
+        if (prof.lanes > 1) {
+          if (myCodeRef.current < code) ensurePeerLanes(conn.peer, prof.lanes);
+          else sendControl(conn, { type: 't-want-lanes', lanes: prof.lanes });
+        }
+      }
       return;
     }
     if (data.type === 'bye') {
@@ -1395,19 +1635,35 @@ export function FileDropStudio({ tool, onNotify }) {
       return;
     }
     if (data.type === 't-want-lanes' && typeof data.lanes === 'number') {
-      ensurePeerLanes(conn.peer, Math.min(4, Math.max(1, data.lanes)));
+      ensurePeerLanes(conn.peer, Math.min(6, Math.max(1, data.lanes)));
+      return;
+    }
+    if (data.type === 'file-ack') {
+      directAckHandlersRef.current.get(data.id)?.(data);
       return;
     }
     if (data.type === 'file-meta') {
+      if (conn?.isRelay) ensureRelayPool();
       let store = null;
+      let ramBuf = null;
       if (data.size > DIRECT_OPFS_THRESHOLD) {
         store = new PieceStore(data.id, DIRECT_BLOCK_FALLBACK);
         await store.init();
+      } else if (typeof data.totalChunks === 'number' && data.size > 0) {
+        ramBuf = new Uint8Array(data.size);
       }
       incomingRef.current[data.id] = {
         meta: data,
+        peerId: conn.peer,
+        isRelay: Boolean(conn?.isRelay),
+        ramBuf,
         chunks: [],
         store,
+        seenSeqs: new Set(),
+        pendingWrites: 0,
+        ackBatch: [],
+        ackTimer: null,
+        finalized: false,
         received: 0,
         reserved: 0,
         writeChain: Promise.resolve(),
@@ -1417,6 +1673,16 @@ export function FileDropStudio({ tool, onNotify }) {
         { id: data.id, dir: 'in', name: data.name, mime: data.mime, size: data.size, done: 0, peerName: data.from, url: null, store, speed: 0 },
         ...t
       ]);
+      const early = earlyChunksRef.current.get(data.id);
+      if (early && early.length > 0) {
+        earlyChunksRef.current.delete(data.id);
+        for (const item of early) {
+          await handleBinaryPayload(item.conn, item.frame);
+        }
+      }
+      if (data.size === 0) {
+        await finalizeIncomingTransfer(data.id);
+      }
       return;
     }
     if (data.type === 'file-chunk') {
@@ -1426,19 +1692,13 @@ export function FileDropStudio({ tool, onNotify }) {
     if (data.type === 'file-end') {
       const entry = incomingRef.current[data.id];
       if (!entry) return;
-      if (entry.writeChain) await entry.writeChain;
-      const fileOrBlob = entry.store
-        ? await entry.store.exportFile(entry.meta.name, entry.meta.mime || 'application/octet-stream')
-        : new Blob(entry.chunks, { type: entry.meta.mime || 'application/octet-stream' });
-      const totalSecs = Math.max(0.001, (performance.now() - entry.start) / 1000);
-      patchTransfer(data.id, {
-        done: entry.meta.size,
-        speed: entry.meta.size / totalSecs,
-        url: URL.createObjectURL(fileOrBlob)
-      });
-      directProgressTsRef.current.delete(data.id);
-      delete incomingRef.current[data.id];
-      onNotify?.(`Đã nhận "${entry.meta.name}"`);
+      if (entry.ramBuf || typeof entry.meta.totalChunks === 'number') {
+        if (entry.received >= entry.meta.size && entry.pendingWrites === 0) {
+          await finalizeIncomingTransfer(data.id);
+        }
+      } else {
+        await finalizeIncomingTransfer(data.id);
+      }
       return;
     }
 
@@ -1554,7 +1814,7 @@ export function FileDropStudio({ tool, onNotify }) {
       }
       cancelKeysRef.current.add(`${conn.peer}|${data.infoHash}|${data.index}`);
     }
-  }, [connectTo, drainAllPeerLanes, ensurePeerLanes, handleBinaryPayload, myCode, onNotify, registerSwarm, scheduleSwarm, sendControl]);
+  }, [connectTo, drainAllPeerLanes, ensurePeerLanes, ensureRelayPool, finalizeIncomingTransfer, handleBinaryPayload, myCode, onNotify, registerSwarm, scheduleSwarm, sendControl]);
 
   /* ---------------- DataConnection Wiring (Raw String + Binary) ---------------- */
   const wireConn = useCallback((conn) => {
@@ -1586,7 +1846,7 @@ export function FileDropStudio({ tool, onNotify }) {
       );
 
       const curPrimary = connsRef.current[conn.peer];
-      const isPrimary = conn.label === 'dt-main' || !curPrimary?.open || curPrimary?.isRelay;
+      const isPrimary = !curPrimary?.open || curPrimary?.isRelay;
       if (isPrimary) {
         if (curPrimary?.isRelay) {
           try { curPrimary.close(); } catch { /* noop */ }
@@ -1623,10 +1883,8 @@ export function FileDropStudio({ tool, onNotify }) {
             });
           }
         }
-        if (swarmsRef.current.size > 0) {
-          const prof = SPEED_PROFILES[speedProfileRef.current] || SPEED_PROFILES.turbo;
-          ensurePeerLanes(conn.peer, prof.lanes);
-        }
+        const prof = SPEED_PROFILES[speedProfileRef.current] || SPEED_PROFILES.max;
+        ensurePeerLanes(conn.peer, prof.lanes);
       }
       drainLaneQueue(conn);
       dirtyRef.current = true;
@@ -1635,28 +1893,35 @@ export function FileDropStudio({ tool, onNotify }) {
     if (conn.open) onOpen();
     conn.on('open', onOpen);
 
-    conn.on('data', async (raw) => {
-      if (typeof raw === 'string') {
-        try {
-          await handleControl(conn, JSON.parse(raw));
-        } catch {
-          // ignore malformed control JSON
-        }
-        return;
-      }
-      if (typeof Blob !== 'undefined' && raw instanceof Blob) {
-        const frame = decodeBinaryFrame(await raw.arrayBuffer());
-        if (frame) await handleBinaryPayload(conn, frame);
-        return;
-      }
+    let rxChain = Promise.resolve();
+    conn.on('data', (raw) => {
       if (raw instanceof ArrayBuffer || ArrayBuffer.isView(raw)) {
         const frame = decodeBinaryFrame(raw);
-        if (frame) await handleBinaryPayload(conn, frame);
+        if (frame && (frame.kind === 'file-offset' || frame.kind === 't-block')) {
+          handleBinaryPayload(conn, frame);
+          return;
+        }
+        rxChain = rxChain.then(() => (frame ? handleBinaryPayload(conn, frame) : undefined)).catch(() => {});
         return;
       }
-      if (raw && typeof raw === 'object' && raw.type) {
-        await handleControl(conn, raw);
-      }
+      rxChain = rxChain.then(async () => {
+        if (typeof raw === 'string') {
+          try {
+            await handleControl(conn, JSON.parse(raw));
+          } catch {
+            // ignore malformed control JSON
+          }
+          return;
+        }
+        if (typeof Blob !== 'undefined' && raw instanceof Blob) {
+          const frame = decodeBinaryFrame(await raw.arrayBuffer());
+          if (frame) await handleBinaryPayload(conn, frame);
+          return;
+        }
+        if (raw && typeof raw === 'object' && raw.type) {
+          await handleControl(conn, raw);
+        }
+      }).catch(() => {});
     });
 
     const drop = () => {
@@ -1714,6 +1979,16 @@ export function FileDropStudio({ tool, onNotify }) {
       debug: 0,
       config: { iceServers: getActiveIceServers() }
     });
+    peer._cleanupPeer = (pid) => {
+      const list = peer._connections?.get?.(pid) || peer.connections?.[pid];
+      if (!Array.isArray(list)) return;
+      for (const c of [...list]) {
+        try {
+          if (c?.peerConnection) c.peerConnection.ondatachannel = null;
+          c?.close?.();
+        } catch { /* noop */ }
+      }
+    };
     peerRef.current = peer;
 
     const triggerUrlJoin = () => {
@@ -1836,6 +2111,52 @@ export function FileDropStudio({ tool, onNotify }) {
   const registerMemberRef = useRef(null);
   const unregisterMemberRef = useRef(null);
 
+  handleIncomingRelayBinRef.current = async (pktCopy) => {
+    try {
+      if (!pktCopy || pktCopy.byteLength < 10) return;
+      if (pktCopy[0] !== 0x44 || pktCopy[1] !== 0x45 || pktCopy[2] !== 0x31) return;
+      const codeNow = myCodeRef.current;
+      const from = peekBinaryRelaySender(pktCopy);
+      if (!from || from === codeNow) return;
+      peerLastSeenRef.current.set(from, Date.now());
+
+      let connObj = connsRef.current[PREFIX + from];
+      if (!connObj?.open) {
+        connObj = activateRelayConnRef.current?.(from);
+      }
+      if (!connObj) return;
+
+      const decoded = await decodeBinaryRelayFrame(pktCopy, getOrDeriveAesKey);
+      const plain = decoded?.plain;
+      if (!plain || plain.byteLength === 0) return;
+
+      if (plain.byteLength >= 4 && plain[0] === 0x44 && plain[1] === 0x54) {
+        const frame = decodeBinaryFrame(plain);
+        if (!frame) return;
+        if (frame.kind === 'file-offset' || frame.kind === 't-block') {
+          await handleBinaryPayload(connObj, frame);
+        } else {
+          const prev = relayRxQueuesRef.current.get(from) || Promise.resolve();
+          const next = prev.then(() => handleBinaryPayload(connObj, frame)).catch(() => {});
+          relayRxQueuesRef.current.set(from, next);
+        }
+      } else {
+        try {
+          const obj = JSON.parse(new TextDecoder().decode(plain));
+          if (obj && typeof obj === 'object') {
+            if (obj.type === 'file-ack') {
+              await handleControl(connObj, obj);
+            } else {
+              const prev = relayRxQueuesRef.current.get(from) || Promise.resolve();
+              const next = prev.then(() => handleControl(connObj, obj)).catch(() => {});
+              relayRxQueuesRef.current.set(from, next);
+            }
+          }
+        } catch { /* ignore malformed relay JSON */ }
+      }
+    } catch { /* noop */ }
+  };
+
   /* ---------------- Persistent MQTT-WSS Discovery & E2E Binary Relay Bus ---------------- */
   useEffect(() => {
     const codeNow = myCodeRef.current;
@@ -1874,33 +2195,8 @@ export function FileDropStudio({ tool, onNotify }) {
         try {
           if (!payloadBytes || payloadBytes.length === 0) return;
 
-          // Fast path: raw compact binary 'DE1' AES-256-GCM Relay frame (strict per-sender FIFO order!)
           if (topic === inboxTopic && payloadBytes[0] === 0x44 && payloadBytes[1] === 0x45 && payloadBytes[2] === 0x31) {
-            const from = peekBinaryRelaySender(payloadBytes);
-            if (!from || from === codeNow) return;
-            peerLastSeenRef.current.set(from, Date.now());
-            const pktCopy = new Uint8Array(payloadBytes);
-            const prev = relayRxQueuesRef.current.get(from) || Promise.resolve();
-            const next = prev.then(async () => {
-              let connObj = connsRef.current[PREFIX + from];
-              if (!connObj?.open) {
-                connObj = activateRelayConnRef.current?.(from);
-              }
-              if (!connObj) return;
-              const decoded = await decodeBinaryRelayFrame(pktCopy, getOrDeriveAesKey);
-              const plain = decoded?.plain;
-              if (!plain || plain.byteLength === 0) return;
-              if (plain.byteLength >= 4 && plain[0] === 0x44 && plain[1] === 0x54) {
-                const frame = decodeBinaryFrame(plain);
-                if (frame) await handleBinaryPayload(connObj, frame);
-              } else {
-                try {
-                  const obj = JSON.parse(new TextDecoder().decode(plain));
-                  if (obj && typeof obj === 'object') await handleControl(connObj, obj);
-                } catch { /* ignore malformed relay JSON */ }
-              }
-            }).catch(() => {});
-            relayRxQueuesRef.current.set(from, next);
+            handleIncomingRelayBinRef.current?.(new Uint8Array(payloadBytes));
             return;
           }
 
@@ -2010,6 +2306,10 @@ export function FileDropStudio({ tool, onNotify }) {
       mqttBusRef.current = null;
       setMqttOnline(false);
       bus.close(byeMsgs);
+      if (relayPoolRef.current) {
+        try { relayPoolRef.current.close(); } catch { /* noop */ }
+        relayPoolRef.current = null;
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [peerEpoch]);
@@ -2030,10 +2330,13 @@ export function FileDropStudio({ tool, onNotify }) {
       autoTimersRef.current.clear();
       for (const tid of relayTimersRef.current.values()) clearTimeout(tid);
       relayTimersRef.current.clear();
+      for (const tid of connectTimersRef.current.values()) clearTimeout(tid);
+      connectTimersRef.current.clear();
     };
 
     const registerMember = (m) => {
       if (token.cancelled || !m?.code || m.code === myCodeRef.current) return;
+      droppedAtRef.current.delete(m.code);
       peerLastSeenRef.current.set(m.code, Date.now());
       subscribePeerWill(m.code);
 
@@ -2090,13 +2393,17 @@ export function FileDropStudio({ tool, onNotify }) {
           })
         );
       };
+      announceRoomFnRef.current = announceRoom;
       if (mqttBusRef.current.connected) {
         setDiscoveryState('joined');
         announceRoom();
       }
       mqttRoomTimer = setInterval(announceRoom, 7000);
     } else if (roomInfo.scope === 'local' && !mqttBusRef.current?.connected) {
+      announceRoomFnRef.current = null;
       setDiscoveryState('none');
+    } else {
+      announceRoomFnRef.current = null;
     }
 
     // Bus 2: Same-browser tabs instant discovery
@@ -2122,6 +2429,7 @@ export function FileDropStudio({ tool, onNotify }) {
           bc.postMessage({ type: 'tab-hi', roomHash, code: myCodeRef.current, name: myNameRef.current, kind: deviceKind() });
         }
       };
+      bcAnnounceFnRef.current = announceTab;
       announceTab();
       bcTimer = setInterval(announceTab, 4000);
     } catch {
@@ -2146,11 +2454,13 @@ export function FileDropStudio({ tool, onNotify }) {
       token.cancelled = true;
       registerMemberRef.current = null;
       unregisterMemberRef.current = null;
+      announceRoomFnRef.current = null;
+      bcAnnounceFnRef.current = null;
       clearInterval(mqttRoomTimer);
       clearInterval(bcTimer);
       clearInterval(reaperTimer);
       cleanupAutoTimers();
-      if (mqttBusRef.current?.connected && roomInfo.scope !== 'local') {
+      if (mqttBusRef.current?.connected && roomInfo.scope !== 'local' && myCodeRef.current === codeNow) {
         const rTopic = `dnu/fd/v2/room/${roomHash}`;
         mqttBusRef.current.publish(rTopic, JSON.stringify({ type: 'bye', code: codeNow }));
         mqttBusRef.current.unsubscribe(rTopic);
@@ -2164,7 +2474,20 @@ export function FileDropStudio({ tool, onNotify }) {
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [peerEpoch, roomInfo?.hash, scanTick, mqttOnline]);
+  }, [peerEpoch, roomInfo?.hash]);
+
+  useEffect(() => {
+    if (mqttOnline && roomInfo?.scope !== 'local') {
+      setDiscoveryState('joined');
+      announceRoomFnRef.current?.();
+    }
+  }, [mqttOnline, roomInfo?.scope]);
+
+  useEffect(() => {
+    if (!scanTick) return;
+    announceRoomFnRef.current?.();
+    bcAnnounceFnRef.current?.();
+  }, [scanTick]);
 
   /* ---------------- Auto-Discovery Bus 3: PeerJS Deterministic Hub Backup (Port 443 Fallback) ---------------- */
   useEffect(() => {
@@ -2461,7 +2784,7 @@ export function FileDropStudio({ tool, onNotify }) {
 
         for (const [idx, entry] of s.inFlight.entries()) {
           const alive = Array.from(entry.peers).some((pid) => connsRef.current[pid]?.open);
-          if (!alive || now - entry.updatedAt > 12000) {
+          if (!alive || now - entry.updatedAt > 4500) {
             s.inFlight.delete(idx);
           }
         }
@@ -2478,54 +2801,258 @@ export function FileDropStudio({ tool, onNotify }) {
     };
   }, [scheduleSwarm, syncSwarmsUI]);
 
-  /* ---------------- High-Speed Direct Drop Sender (Raw Binary or E2E Relay) ---------------- */
+  /* ---------------- High-Speed Direct Drop Sender (6-Lane P2P or 6-Pipe Sliding-Window Relay) ---------------- */
   const sendFiles = async (peerId, fileList) => {
-    const conn = connsRef.current[peerId];
-    if (!conn?.open) return;
     const files = Array.from(fileList);
     if (files.some((f) => f.size > 50 * 1024 * 1024)) {
       setDirectLargeTip(true);
     }
-    if (conn.isRelay && files.some((f) => f.size > 25 * 1024 * 1024)) {
-      onNotify?.('Đang gửi qua Relay mã hoá đầu-cuối AES-256-GCM (do mạng chặn P2P trực tiếp).');
-    }
-    const blockSize = conn.isRelay ? RELAY_BLOCK_SIZE : getSafeBlockSize(conn);
-    const READ_BATCH = 1024 * 1024;
+
     for (const file of files) {
-      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const conn = connsRef.current[peerId];
+      if (!conn?.open) return;
+
+      const isRelay = Boolean(conn.isRelay);
+      const peerCode = peerId.replace(PREFIX, '');
       const peerName = peerMetaRef.current[peerId]?.name || 'Thiết bị';
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+      if (isRelay && file.size > 25 * 1024 * 1024) {
+        onNotify?.('Đang tăng tốc qua 6 luồng Relay E2E (AES-256-GCM)...');
+      }
+
+      const blockSize = isRelay ? RELAY_BLOCK_SIZE : getSafeBlockSize(conn);
+      const totalChunks = file.size === 0 ? 0 : Math.ceil(file.size / blockSize);
       setTransfers((t) => [{ id, dir: 'out', name: file.name, size: file.size, done: 0, peerName, url: null, speed: 0 }, ...t]);
-      sendControl(conn, { type: 'file-meta', id, name: file.name, size: file.size, mime: file.type, from: myName });
+
+      sendControl(conn, {
+        type: 'file-meta',
+        id,
+        name: file.name,
+        size: file.size,
+        mime: file.type,
+        from: myName,
+        chunkSize: blockSize,
+        totalChunks
+      });
+
+      if (file.size === 0) {
+        sendControl(conn, { type: 'file-end', id, totalChunks: 0 });
+        continue;
+      }
+
       const start = performance.now();
-      let offset = 0;
       let lastUiTs = 0;
-      let failed = false;
-      while (offset < file.size && conn.open && !failed) {
-        const batchEnd = Math.min(file.size, offset + READ_BATCH);
-        const batchBuf = new Uint8Array(await file.slice(offset, batchEnd).arrayBuffer());
-        let pos = 0;
-        while (pos < batchBuf.byteLength && conn.open) {
-          const endPos = Math.min(batchBuf.byteLength, pos + blockSize);
-          const frame = encodeDirectChunkFrame(id, batchBuf.subarray(pos, endPos));
-          const ok = await sendRawBinary(conn, frame);
-          if (!ok) {
-            failed = true;
-            break;
+
+      if (isRelay) {
+        // 6-pipe dual-broker (HiveMQ + EMQX) sliding window with selective ACK & retransmit
+        const pool = ensureRelayPool();
+        await pool.waitUntilReady(2, 450);
+        const aes = await getOrDeriveAesKey(peerCode);
+
+        const WINDOW = 18;
+        const READ_CACHE = 4 * 1024 * 1024;
+        let cacheStart = -1;
+        let cacheEnd = -1;
+        let cacheBuf = null;
+
+        const readChunkSlice = async (seq) => {
+          const offset = seq * blockSize;
+          const end = Math.min(file.size, offset + blockSize);
+          if (cacheBuf && offset >= cacheStart && end <= cacheEnd) {
+            return cacheBuf.subarray(offset - cacheStart, end - cacheStart);
           }
-          offset += endPos - pos;
-          pos = endPos;
+          if (end - offset <= READ_CACHE) {
+            const batchEnd = Math.min(file.size, offset + READ_CACHE);
+            cacheBuf = new Uint8Array(await file.slice(offset, batchEnd).arrayBuffer());
+            cacheStart = offset;
+            cacheEnd = batchEnd;
+            return cacheBuf.subarray(0, end - offset);
+          }
+          return new Uint8Array(await file.slice(offset, end).arrayBuffer());
+        };
+
+        const ackedSet = new Set();
+        const inFlight = new Map();
+        let nextSeq = 0;
+        let ackedBytes = 0;
+        let completedByAck = false;
+        let wakeFn = null;
+        const triggerWake = () => {
+          if (wakeFn) {
+            const fn = wakeFn;
+            wakeFn = null;
+            fn();
+          }
+        };
+
+        directAckHandlersRef.current.set(id, (ack) => {
+          if (Array.isArray(ack.seqs)) {
+            for (const s of ack.seqs) {
+              if (ackedSet.has(s)) continue;
+              ackedSet.add(s);
+              const meta = inFlight.get(s);
+              if (meta) {
+                ackedBytes += meta.len;
+                inFlight.delete(s);
+              } else {
+                const off = s * blockSize;
+                ackedBytes += Math.min(file.size - off, blockSize);
+              }
+            }
+          }
+          if (ack.complete || ackedSet.size >= totalChunks) {
+            completedByAck = true;
+            inFlight.clear();
+          }
           const nowMs = performance.now();
-          if (nowMs - lastUiTs >= 85 || offset >= file.size) {
+          if (nowMs - lastUiTs >= 85 || completedByAck) {
             lastUiTs = nowMs;
             const secs = Math.max(0.001, (nowMs - start) / 1000);
-            patchTransfer(id, { done: offset, speed: offset / secs });
+            const shownDone = completedByAck ? file.size : Math.min(file.size, ackedBytes);
+            patchTransfer(id, { done: shownDone, speed: shownDone / secs });
+          }
+          triggerWake();
+        });
+
+        let pendingEnc = 0;
+        let aborted = false;
+        const dispatchSeq = async (seq, flipBroker = false) => {
+          const slice = await readChunkSlice(seq);
+          const offset = seq * blockSize;
+          const frame = encodeDirectOffsetFrame(id, offset, seq, slice);
+          inFlight.set(seq, { len: slice.byteLength, sentAt: Date.now(), retries: flipBroker ? (inFlight.get(seq)?.retries || 0) + 1 : 0 });
+          pendingEnc++;
+          encodeBinaryRelayFrame(myCodeRef.current, aes, frame)
+            .then((bin) => {
+              if (!conn.open || completedByAck || aborted) return;
+              pool.publishFrame(peerCode, flipBroker ? seq + 1 : seq, bin, (fb) => {
+                const bus = mqttBusRef.current;
+                return bus?.connected ? bus.publish(`dnu/fd/v2/inbox/direct/${peerCode}`, fb) : false;
+              });
+            })
+            .catch(() => {})
+            .finally(() => {
+              pendingEnc--;
+              triggerWake();
+            });
+        };
+
+        try {
+          while ((nextSeq < totalChunks || inFlight.size > 0) && !completedByAck && !aborted && conn.open) {
+            while (nextSeq < totalChunks && inFlight.size < WINDOW && pendingEnc < 8 && conn.open && !completedByAck && !aborted) {
+              await dispatchSeq(nextSeq++, false);
+            }
+
+            // Selective retransmit for any chunk unacked > 1.5s
+            const nowTs = Date.now();
+            for (const [s, meta] of inFlight.entries()) {
+              if (completedByAck || aborted || !conn.open) break;
+              if (nowTs - meta.sentAt > 1500) {
+                if (meta.retries >= 8) {
+                  aborted = true;
+                  break;
+                }
+                await dispatchSeq(s, true);
+              }
+            }
+
+            if (completedByAck || aborted || !conn.open || (nextSeq >= totalChunks && inFlight.size === 0)) break;
+            if (inFlight.size >= WINDOW || nextSeq >= totalChunks || pendingEnc >= 8) {
+              await Promise.race([
+                new Promise((res) => { wakeFn = res; }),
+                new Promise((res) => setTimeout(res, 220))
+              ]);
+            }
+            if (pool.getReadyCount() > 0 && inFlight.size >= WINDOW) {
+              await pool.waitForPoolDrain(512 * 1024);
+            }
+          }
+        } finally {
+          directAckHandlersRef.current.delete(id);
+        }
+
+        if (!aborted && conn.open) {
+          const totalSecs = Math.max(0.001, (performance.now() - start) / 1000);
+          patchTransfer(id, { done: file.size, speed: file.size / totalSecs });
+          sendControl(conn, { type: 'file-end', id, totalChunks });
+        }
+      } else {
+        // Multi-lane parallel WebRTC P2P striping (up to 6 channels @ 240 KB SCTP frames)
+        const getOpenLanes = () => {
+          const arr = (peerLanesRef.current.get(peerId) || []).filter((c) => c.open && !c.isRelay);
+          if (arr.length > 0) return arr;
+          const primary = connsRef.current[peerId];
+          return primary?.open && !primary.isRelay ? [primary] : [];
+        };
+
+        const READ_BATCH = 2 * 1024 * 1024;
+        let offset = 0;
+        let seq = 0;
+        let failed = false;
+
+        while (offset < file.size && !failed) {
+          const batchEnd = Math.min(file.size, offset + READ_BATCH);
+          const batchBuf = new Uint8Array(await file.slice(offset, batchEnd).arrayBuffer());
+          let pos = 0;
+
+          while (pos < batchBuf.byteLength) {
+            const lanes = getOpenLanes();
+            if (lanes.length === 0) {
+              failed = true;
+              break;
+            }
+            const endPos = Math.min(batchBuf.byteLength, pos + blockSize);
+            const frame = encodeDirectOffsetFrame(id, offset, seq, batchBuf.subarray(pos, endPos));
+
+            // Pick least-buffered open WebRTC lane
+            let chosen = lanes[seq % lanes.length];
+            let minBuf = chosen.dataChannel?.bufferedAmount || 0;
+            if (minBuf > 2 * 1024 * 1024 && lanes.length > 1) {
+              for (let k = 1; k < lanes.length; k++) {
+                const cand = lanes[(seq + k) % lanes.length];
+                const b = cand.dataChannel?.bufferedAmount || 0;
+                if (b < minBuf) {
+                  minBuf = b;
+                  chosen = cand;
+                }
+              }
+            }
+
+            if (chosen.dataChannel && chosen.dataChannel.bufferedAmount >= 6 * 1024 * 1024) {
+              await waitForChannelDrain(chosen.dataChannel, 6 * 1024 * 1024, 1536 * 1024);
+            }
+            if (!chosen.open) continue;
+
+            try {
+              if (chosen.dataChannel?.readyState === 'open') chosen.dataChannel.send(frame);
+              else chosen.send(frame);
+            } catch {
+              await waitForChannelDrain(chosen.dataChannel, 2 * 1024 * 1024, 512 * 1024);
+              continue;
+            }
+
+            offset += endPos - pos;
+            pos = endPos;
+            seq++;
+
+            if (seq % 12 === 0) {
+              await new Promise((r) => setTimeout(r, 0));
+            }
+            const nowMs = performance.now();
+            if (nowMs - lastUiTs >= 85 || offset >= file.size) {
+              lastUiTs = nowMs;
+              const secs = Math.max(0.001, (nowMs - start) / 1000);
+              patchTransfer(id, { done: offset, speed: offset / secs });
+            }
           }
         }
-      }
-      if (!failed) {
-        const totalSecs = Math.max(0.001, (performance.now() - start) / 1000);
-        patchTransfer(id, { done: offset, speed: offset / totalSecs });
-        sendControl(conn, { type: 'file-end', id });
+
+        if (!failed) {
+          const totalSecs = Math.max(0.001, (performance.now() - start) / 1000);
+          patchTransfer(id, { done: offset, speed: offset / totalSecs });
+          sendControl(connsRef.current[peerId] || conn, { type: 'file-end', id, totalChunks });
+        }
       }
     }
   };

@@ -11,9 +11,9 @@ const OPFS_DIR = 'dnu-torrent-swarm';
 const STORAGE_KEY = 'dnu-torrent-swarms-v1';
 
 export const SPEED_PROFILES = {
-  standard: { id: 'standard', label: 'Chuẩn (1 luồng)', lanes: 1, maxPerPeer: 4, maxTotal: 8 },
-  turbo: { id: 'turbo', label: 'Turbo (2 luồng)', lanes: 2, maxPerPeer: 6, maxTotal: 16 },
-  max: { id: 'max', label: 'Max Speed (4 luồng)', lanes: 4, maxPerPeer: 10, maxTotal: 24 }
+  standard: { id: 'standard', label: 'Chuẩn (1 luồng)', lanes: 1, maxPerPeer: 6, maxTotal: 12 },
+  turbo: { id: 'turbo', label: 'Turbo (3 luồng)', lanes: 3, maxPerPeer: 14, maxTotal: 28 },
+  max: { id: 'max', label: 'Max Speed (6 luồng)', lanes: 6, maxPerPeer: 24, maxTotal: 48 }
 };
 
 export function choosePieceSize(fileSize) {
@@ -51,6 +51,7 @@ const FRAME_MAGIC_0 = 0x44; // 'D'
 const FRAME_MAGIC_1 = 0x54; // 'T'
 const FRAME_TORRENT_BLOCK = 1;
 const FRAME_DIRECT_CHUNK = 2;
+const FRAME_DIRECT_OFFSET = 3;
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
@@ -102,6 +103,26 @@ export function encodeDirectChunkFrame(transferId, chunkBytes) {
   return frame;
 }
 
+export function encodeDirectOffsetFrame(transferId, byteOffset, seq, chunkBytes) {
+  const idBytes = textEncoder.encode(transferId);
+  const idLen = Math.min(255, idBytes.byteLength);
+  const payload = chunkBytes instanceof Uint8Array ? chunkBytes : new Uint8Array(chunkBytes);
+  const frame = new Uint8Array(4 + idLen + 12 + payload.byteLength);
+  frame[0] = FRAME_MAGIC_0;
+  frame[1] = FRAME_MAGIC_1;
+  frame[2] = FRAME_DIRECT_OFFSET;
+  frame[3] = idLen;
+  frame.set(idBytes.subarray(0, idLen), 4);
+  const dv = new DataView(frame.buffer);
+  const hi = Math.floor(byteOffset / 0x100000000);
+  const lo = byteOffset >>> 0;
+  dv.setUint32(4 + idLen, hi, false);
+  dv.setUint32(4 + idLen + 4, lo, false);
+  dv.setUint32(4 + idLen + 8, seq >>> 0, false);
+  frame.set(payload, 4 + idLen + 12);
+  return frame;
+}
+
 export function decodeBinaryFrame(arrayBufferOrView) {
   const u8 =
     arrayBufferOrView instanceof Uint8Array
@@ -133,15 +154,30 @@ export function decodeBinaryFrame(arrayBufferOrView) {
       chunk: u8.subarray(4 + idLen)
     };
   }
+  if (kind === FRAME_DIRECT_OFFSET) {
+    const idLen = u8[3];
+    if (u8.byteLength < 4 + idLen + 12) return null;
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    const hi = dv.getUint32(4 + idLen, false);
+    const lo = dv.getUint32(4 + idLen + 4, false);
+    const seq = dv.getUint32(4 + idLen + 8, false);
+    return {
+      kind: 'file-offset',
+      id: textDecoder.decode(u8.subarray(4, 4 + idLen)),
+      offset: hi * 0x100000000 + lo,
+      seq,
+      chunk: u8.subarray(4 + idLen + 12)
+    };
+  }
   return null;
 }
 
 export function getSafeBlockSize(conn) {
-  const maxMsg = conn?.peerConnection?.sctp?.maxMessageSize || 65536;
-  return Math.min(128 * 1024, Math.max(16 * 1024, Math.floor((maxMsg - 1024) / 1024) * 1024));
+  const maxMsg = conn?.peerConnection?.sctp?.maxMessageSize || 131072;
+  return Math.min(240 * 1024, Math.max(32 * 1024, Math.floor((maxMsg - 1024) / 1024) * 1024));
 }
 
-export function waitForChannelDrain(dc, highWater = 4 * 1024 * 1024, lowWater = 1024 * 1024) {
+export function waitForChannelDrain(dc, highWater = 8 * 1024 * 1024, lowWater = 2 * 1024 * 1024) {
   if (!dc || dc.readyState !== 'open' || dc.bufferedAmount < highWater) {
     return Promise.resolve();
   }
@@ -161,7 +197,7 @@ export function waitForChannelDrain(dc, highWater = 4 * 1024 * 1024, lowWater = 
       dc.removeEventListener('error', done);
       resolve();
     };
-    const timer = setTimeout(done, 200);
+    const timer = setTimeout(done, 100);
     dc.addEventListener('bufferedamountlow', done, { once: true });
     dc.addEventListener('close', done, { once: true });
     dc.addEventListener('error', done, { once: true });
